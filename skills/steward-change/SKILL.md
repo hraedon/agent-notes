@@ -5,7 +5,7 @@ description: Use when a change can affect authentication, credentials, productio
 
 # Steward a Change
 
-Stewardship makes high-risk work explicit before mutation and keeps acceptance separate from implementation. This skill supplies judgment and sequencing; it is not an enforcement boundary and creates no new authority. Regista remains authoritative for workflow state, the harness or OS must provide real isolation, and the suite provenance layer records what it is configured to observe.
+Stewardship makes high-risk work explicit before mutation and keeps acceptance separate from implementation. This skill supplies judgment and sequencing; it is not an enforcement boundary and creates no new authority. Native Postgres in `agent-notes` remains authoritative for workflow state, the harness or OS must provide real isolation, and the suite provenance layer records what it is configured to observe.
 
 ## When to use
 
@@ -31,7 +31,7 @@ Stewardship makes high-risk work explicit before mutation and keeps acceptance s
 
 4. **Stay inside the declared working set.** Treat the listed paths as the maximum intended scope. Stop before touching an undeclared path and update the work item first. Use the repository's configured capability broker when privileged access is required. Never place secret values in prompts, transcripts, config patches, or evidence. This instruction does not replace an OS or harness boundary.
 
-5. **Run external acceptance checks.** Execute the predeclared tests, linters, security checks, or reproducible probes after the change. Record each command or probe, exit status, and relevant result in the work item or review note. When Cairn or another suite provenance adapter is attached, link its evidence; when it is unavailable, say so rather than inventing a reference. Model confidence and manual inspection may supplement a check but cannot replace it.
+5. **Run external acceptance checks.** Execute the predeclared tests, linters, security checks, or reproducible probes after the change. Record each command or probe, exit status, and relevant result in the work item or review note. Link actual CI runs, commit SHAs, or command transcripts as provenance; when provenance is unavailable or degraded, state the gap explicitly rather than inventing a reference. Model confidence and manual inspection may supplement a check but cannot replace it.
 
 6. **Obtain independent review.** Use a different actor and a different model lineage as required by the repository gate. If the gate permits a same-lineage acknowledgment, use it only with the required explicit justification. The reviewer is read-only, checks the declared intent, diff, acceptance evidence, risk classification, and scope, and records a substantive verdict. High-risk security work also receives a security-focused review.
 

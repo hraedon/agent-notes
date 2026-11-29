@@ -23,10 +23,20 @@ If resolution returns `PROJECT_NOT_REGISTERED`, use explicit selectors:
 agent-notes orient --workspace default --project <slug> --reconcile --json
 ```
 
-Use `agent-notes workspace list --json` only if the workspace is unknown.
+Use `agent-notes workspace list --json` only if the workspace is unknown. For
+cross-project reads from a workspace root, use
+`agent-notes work-item find --scope workspace --workspace <slug> --json` (or
+`--scope global`).
 A git reconciliation match is a suggestion; inspect the commit before applying
 it. The scan covers the displayed work-item sample. Orientation does not close
 items or change shared state.
+
+Before auditing or branching from a repository checkout, check checkout
+freshness: fetch the authoritative remote when network and credentials permit,
+then report working-tree state (`git status --short`), intended base ref, and
+the inspected `HEAD` SHA. If remote fetch cannot run, treat fresh remote state
+as unknown rather than assuming a cached `origin/main` is current. Leave
+occupied worktrees alone.
 
 Keep the briefing short: the few work items relevant to the task, the latest
 handoff's age, and any synchronization or git-resolution findings. Preserve

@@ -447,7 +447,7 @@ def report_resolution_failure(
             f"could not resolve a project/workspace: {_os.getcwd()!r} is not "
             "inside a registered project. Run `agent-notes init` there, or pass "
             "--path to a registered repo, or --workspace/--project, or use "
-            "--scope global."
+            "--scope workspace --workspace <slug> / --scope global for cross-project reads."
         )
     emit_error(
         "PROJECT_NOT_RESOLVED",
@@ -455,6 +455,46 @@ def report_resolution_failure(
         use_json=use_json,
         exit_code=code,
     )
+
+
+def read_body_arg(body: str) -> str:
+    """Read UTF-8 body text from stdin when *body* is ``'-'``; otherwise return *body*."""
+    return sys.stdin.read() if body == "-" else body
+
+
+def strip_work_item_embedding(row: dict[str, Any]) -> dict[str, Any]:
+    """Return a shallow copy of a work-item dict without the top-level generated ``embedding``.
+
+    Preserves all caller-authored nested fields (e.g. ``diagnostic_keys``, ``attributes``)
+    verbatim — even if a caller stored a nested key named ``embedding``.
+    """
+    return {k: v for k, v in row.items() if k != "embedding"}
+
+
+def sanitize_diagnose_output(result: dict[str, Any]) -> dict[str, Any]:
+    """Sanitize generated embedding vectors for CLI ``diagnose --json`` presentation.
+
+    Strips top-level ``work_item.embedding`` and replaces any op-payload
+    ``embedding`` list/vector in ``ops`` with ``'<omitted>'`` without mutating
+    the underlying stored or exported op-log payloads.
+    """
+    out = dict(result)
+    if isinstance(out.get("work_item"), dict):
+        out["work_item"] = strip_work_item_embedding(out["work_item"])
+    if isinstance(out.get("ops"), list):
+        clean_ops = []
+        for op in out["ops"]:
+            op_payload = op.get("payload") if isinstance(op, dict) else None
+            if isinstance(op_payload, dict) and "embedding" in op_payload:
+                op_copy = dict(op)
+                payload_copy = dict(op_payload)
+                payload_copy["embedding"] = "<omitted>"
+                op_copy["payload"] = payload_copy
+                clean_ops.append(op_copy)
+            else:
+                clean_ops.append(op)
+        out["ops"] = clean_ops
+    return out
 
 
 def _output(data: Any, use_json: bool) -> None:
