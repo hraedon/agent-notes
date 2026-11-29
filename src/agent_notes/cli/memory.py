@@ -16,6 +16,7 @@ from agent_notes.cli.common import (
     _print_sub_help,
     add_scope_args,
     emit_error,
+    read_body_arg,
     report_resolution_failure,
     resolve_composed_scopes,
     resolve_memory_target,
@@ -79,6 +80,8 @@ def _candidate_line(c: dict) -> str:
 
 def cmd_mem_add(args: argparse.Namespace) -> int:
     use_json = getattr(args, "json", False)
+    if args.body is not None:
+        args.body = read_body_arg(args.body)
     if not args.body or not args.body.strip():
         return emit_error(
             "VALIDATION_FAILED",
@@ -728,6 +731,7 @@ def cmd_mem_update(args: argparse.Namespace) -> int:
             exit_code=EXIT_CONFLICT,
         )
 
+    body = read_body_arg(args.body) if args.body is not None else None
     attributes = json.loads(args.attributes) if args.attributes else None
     try:
         if target.proj_id is None:
@@ -736,7 +740,7 @@ def cmd_mem_update(args: argparse.Namespace) -> int:
             workspace_id=target.ws_id,
             project_id=target.proj_id,
             name=args.name,
-            body=args.body,
+            body=body,
             attributes=attributes,
         )
     except ValueError as exc:
@@ -748,7 +752,7 @@ def cmd_mem_update(args: argparse.Namespace) -> int:
         )
 
     mem = _tag(mem, target)
-    size = size_warning(mem.get("memory_type"), args.body)
+    size = size_warning(mem.get("memory_type"), body)
     warnings = [size] if size else []
     if use_json:
         payload: dict[str, Any] = {"memory": mem}

@@ -13,7 +13,10 @@ from agent_notes.cli.common import (
     _print_sub_help,
     emit_error,
     exception_detail,
+    read_body_arg,
     report_resolution_failure,
+    sanitize_diagnose_output,
+    strip_work_item_embedding,
 )
 
 # Work items live only in repo projects: `--workspace` alone never selects the
@@ -51,7 +54,8 @@ def cmd_wi_file(args: argparse.Namespace) -> int:
     from agent_notes.core.embed import embed
     from agent_notes.core.work_item_model import WorkItemModel
 
-    vec = embed(args.title + " " + (args.body or ""), task="document").tolist()
+    body_text = read_body_arg(args.body) if args.body else ""
+    vec = embed(args.title + " " + body_text, task="document").tolist()
     external_refs = json.loads(args.external_refs) if args.external_refs else None
     diagnostic_keys = json.loads(args.diagnostic_keys) if args.diagnostic_keys else None
     try:
@@ -59,7 +63,7 @@ def cmd_wi_file(args: argparse.Namespace) -> int:
             project_id=proj_id,
             identifier=args.identifier,
             title=args.title,
-            body=args.body or "",
+            body=body_text,
             kind=args.type,
             status=args.status,
             severity=args.severity or "medium",
@@ -76,7 +80,7 @@ def cmd_wi_file(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        print(json.dumps({"work_item": wi}, indent=2, default=str))
+        print(json.dumps({"work_item": strip_work_item_embedding(wi)}, indent=2, default=str))
     else:
         ident = wi["identifier"]
         kind = wi["kind"]
@@ -108,8 +112,9 @@ def cmd_wi_update(args: argparse.Namespace) -> int:
             exit_code=EXIT_CONFLICT,
         )
     if args.body is not None:
-        fields["body"] = args.body
+        fields["body"] = read_body_arg(args.body)
     if args.append_body is not None:
+        append_text = read_body_arg(args.append_body)
         old = WorkItemModel.get_work_item(proj_id, args.identifier)
         if old is None:
             return emit_error(
@@ -121,7 +126,7 @@ def cmd_wi_update(args: argparse.Namespace) -> int:
         existing_body = WorkItemModel.get_work_item_body(proj_id, args.identifier) or ""
         existing = existing_body.rstrip()
         sep = "\n\n" if existing else ""
-        fields["body"] = f"{existing}{sep}{args.append_body}"
+        fields["body"] = f"{existing}{sep}{append_text}"
     if args.type is not None:
         fields["kind"] = args.type
     if args.status is not None:
@@ -165,7 +170,7 @@ def cmd_wi_update(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        print(json.dumps({"work_item": wi}, indent=2, default=str))
+        print(json.dumps({"work_item": strip_work_item_embedding(wi)}, indent=2, default=str))
     else:
         print(f"Work item updated: **{wi['identifier']}** ({wi['kind']} / {wi['status']})")
     return EXIT_SUCCESS
@@ -196,7 +201,7 @@ def cmd_wi_get(args: argparse.Namespace) -> int:
         if getattr(args, "with_body", False):
             body = WorkItemModel.get_work_item_body(proj_id, args.identifier)
             wi["body"] = body or ""
-        print(json.dumps({"work_item": wi}, indent=2, default=str))
+        print(json.dumps({"work_item": strip_work_item_embedding(wi)}, indent=2, default=str))
     else:
         if getattr(args, "with_body", False):
             body = WorkItemModel.get_work_item_body(proj_id, args.identifier) or ""
@@ -430,7 +435,7 @@ def cmd_wi_close(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        print(json.dumps({"work_item": wi}, indent=2, default=str))
+        print(json.dumps({"work_item": strip_work_item_embedding(wi)}, indent=2, default=str))
     else:
         print(f"Work item closed: **{wi['identifier']}**")
     return EXIT_SUCCESS
@@ -458,7 +463,7 @@ def cmd_wi_diagnose(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        print(json.dumps(result, indent=2, default=str))
+        print(json.dumps(sanitize_diagnose_output(result), indent=2, default=str))
     else:
         wi = result["work_item"]
         print(f"**{wi['identifier']}** — {wi['title']}")
@@ -498,7 +503,7 @@ def cmd_wi_attest_gate(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        print(json.dumps({"work_item": wi}, indent=2, default=str))
+        print(json.dumps({"work_item": strip_work_item_embedding(wi)}, indent=2, default=str))
     else:
         diag = wi.get("diagnostic_keys") or {}
         att = diag.get("gate_attestation", {}) if isinstance(diag, dict) else {}
@@ -583,7 +588,7 @@ def cmd_wi_review_pass(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        print(json.dumps({"work_item": wi}, indent=2, default=str))
+        print(json.dumps({"work_item": strip_work_item_embedding(wi)}, indent=2, default=str))
     else:
         print(f"Adversarial pass recorded: **{wi['identifier']}** ({wi['status']})")
     return EXIT_SUCCESS
@@ -616,7 +621,7 @@ def cmd_wi_review_accept(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        print(json.dumps({"work_item": wi}, indent=2, default=str))
+        print(json.dumps({"work_item": strip_work_item_embedding(wi)}, indent=2, default=str))
     else:
         print(f"Accepted: **{wi['identifier']}** ({wi['status']})")
     return EXIT_SUCCESS
@@ -649,7 +654,7 @@ def cmd_wi_review_reject(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        print(json.dumps({"work_item": wi}, indent=2, default=str))
+        print(json.dumps({"work_item": strip_work_item_embedding(wi)}, indent=2, default=str))
     else:
         print(f"Rejected (back to in_progress): **{wi['identifier']}** ({wi['status']})")
     return EXIT_SUCCESS
@@ -682,7 +687,7 @@ def cmd_wi_review_request_changes(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        print(json.dumps({"work_item": wi}, indent=2, default=str))
+        print(json.dumps({"work_item": strip_work_item_embedding(wi)}, indent=2, default=str))
     else:
         print(f"Changes requested (back to in_progress): **{wi['identifier']}** ({wi['status']})")
     return EXIT_SUCCESS
@@ -705,7 +710,7 @@ def cmd_wi_request(args: argparse.Namespace) -> int:
             project_id=proj_id,
             target_project_slug=args.target_project,
             title=args.title,
-            body=args.body or "",
+            body=read_body_arg(args.body) if args.body else "",
             kind=args.type,
         )
     except ValueError as exc:
@@ -914,7 +919,7 @@ def cmd_wi_claim(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        print(json.dumps({"work_item": wi}, indent=2, default=str))
+        print(json.dumps({"work_item": strip_work_item_embedding(wi)}, indent=2, default=str))
     else:
         print(f"Claimed: **{wi['identifier']}** (expires in {args.ttl}s)")
     return EXIT_SUCCESS
@@ -946,7 +951,7 @@ def cmd_wi_release(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        print(json.dumps({"work_item": wi}, indent=2, default=str))
+        print(json.dumps({"work_item": strip_work_item_embedding(wi)}, indent=2, default=str))
     else:
         print(f"Released: **{wi['identifier']}**")
     return EXIT_SUCCESS
@@ -1011,7 +1016,7 @@ def register_work_item_parsers(sub: argparse._SubParsersAction) -> None:
 
     wi_file = wi_sub.add_parser("file", help="File a work item")
     wi_file.add_argument("--title", required=True)
-    wi_file.add_argument("--body", default="")
+    wi_file.add_argument("--body", default="", help="Body text ('-' reads stdin)")
     wi_file.add_argument("--identifier", default=None)
     wi_file.add_argument("--type", default="todo", dest="type")
     wi_file.add_argument("--status", default="open")
@@ -1024,12 +1029,12 @@ def register_work_item_parsers(sub: argparse._SubParsersAction) -> None:
     wi_update = wi_sub.add_parser("update", help="Update a work item")
     wi_update.add_argument("identifier")
     wi_update.add_argument("--title", default=None)
-    wi_update.add_argument("--body", default=None, help="Replace body entirely")
+    wi_update.add_argument("--body", default=None, help="Replace body entirely ('-' reads stdin)")
     wi_update.add_argument(
         "--append-body",
         default=None,
         dest="append_body",
-        help="Append text to the existing body (separated by a blank line)",
+        help="Append text to the existing body, separated by a blank line ('-' reads stdin)",
     )
     wi_update.add_argument("--type", default=None, dest="type")
     wi_update.add_argument("--status", default=None)
@@ -1068,7 +1073,8 @@ def register_work_item_parsers(sub: argparse._SubParsersAction) -> None:
         default="project",
         help=(
             "Search scope. 'project' (default) uses --path/--workspace+--project. "
-            "'workspace' broadens to the workspace. 'global' ignores both."
+            "'workspace' searches all projects in --workspace <slug> "
+            "(useful from a workspace root). 'global' spans all workspaces."
         ),
     )
     _add_common(wi_find)

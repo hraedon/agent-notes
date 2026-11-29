@@ -46,7 +46,7 @@ agent-notes init .
 agent-notes work-item file --title "Found a bug" --type bug --status open
 
 # Add a memory
-agent-notes memory add --name "postgres-tuning" --body "..." --type note
+agent-notes memory add --name "postgres-tuning" --body "..." --type reference
 ```
 
 Regista write-through was retired (Plan 025 D7) and deleted (Plan 026 D1).

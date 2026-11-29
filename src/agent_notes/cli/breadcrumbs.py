@@ -25,6 +25,7 @@ from agent_notes.cli.common import (
     _add_common,
     _print_sub_help,
     emit_error,
+    read_body_arg,
     report_resolution_failure,
 )
 
@@ -61,7 +62,8 @@ def cmd_bc_file(args: argparse.Namespace) -> int:
     from agent_notes.core.embed import embed
     from agent_notes.core.work_item_model import WorkItemModel
 
-    vec = embed(args.title + " " + (args.body or ""), task="document").tolist()
+    body_text = read_body_arg(args.body) if args.body else ""
+    vec = embed(args.title + " " + body_text, task="document").tolist()
     external_refs = json.loads(args.external_refs) if args.external_refs else None
     diagnostic_keys = json.loads(args.diagnostic_keys) if args.diagnostic_keys else None
     try:
@@ -69,7 +71,7 @@ def cmd_bc_file(args: argparse.Namespace) -> int:
             project_id=proj_id,
             identifier=args.identifier,
             title=args.title,
-            body=args.body or "",
+            body=body_text,
             kind=args.type,
             status=_map_status(args.status),
             severity=args.severity or "medium",
@@ -119,8 +121,9 @@ def cmd_bc_update(args: argparse.Namespace) -> int:
             exit_code=EXIT_CONFLICT,
         )
     if args.body is not None:
-        fields["body"] = args.body
+        fields["body"] = read_body_arg(args.body)
     if args.append_body is not None:
+        append_text = read_body_arg(args.append_body)
         old = WorkItemModel.get_work_item(proj_id, args.identifier)
         if old is None:
             return emit_error(
@@ -131,7 +134,7 @@ def cmd_bc_update(args: argparse.Namespace) -> int:
             )
         existing = (WorkItemModel.get_work_item_body(proj_id, args.identifier) or "").rstrip()
         sep = "\n\n" if existing else ""
-        fields["body"] = f"{existing}{sep}{args.append_body}"
+        fields["body"] = f"{existing}{sep}{append_text}"
     if args.type is not None:
         fields["kind"] = args.type
     if args.status is not None:
