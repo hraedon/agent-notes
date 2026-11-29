@@ -140,3 +140,16 @@ def test_suite_env_does_not_switch_on_the_retired_regista_writes(monkeypatch, tm
     _write_suite_env(monkeypatch, tmp_path, "AGENT_NOTES_REGISTA_WRITES=1\n", level="system")
 
     assert config.regista_writes_requested() is False
+
+
+def test_parse_env_file_matches_shared_suite_env_vectors(tmp_path):
+    """Canonical vectors shared with agent-capability-broker cred_vault._parse_env_text."""
+    from pathlib import Path
+
+    fixture = Path(__file__).parent / "fixtures" / "suite_env_vectors.json"
+    cases = json.loads(fixture.read_text(encoding="utf-8"))["cases"]
+    assert cases, "shared suite_env_vectors.json must not be empty"
+    for case in cases:
+        env_path = tmp_path / f"{case['name']}.env"
+        env_path.write_text(case["input"], encoding="utf-8")
+        assert _parse_env_file(env_path) == case["expected_all"], case["name"]

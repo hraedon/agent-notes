@@ -72,9 +72,12 @@ def system_suite_env_path() -> Path:
 def _parse_env_file(path: Path) -> dict[str, str]:
     """Parse a ``KEY=VALUE`` env file into a dict.
 
-    Mirrors regista's ``_config._parse_env_file``: skips blank/comment lines,
-    strips ``export `` prefix, and unwraps matching quotes. A missing file
-    returns ``{}``.
+    Matches ``agent_capability_broker.cred_vault._parse_env_text`` semantics:
+    skips blank/comment lines, strips ``export `` prefix, unwraps matching
+    quotes (ignoring trailing inline comments after the closing quote), and
+    strips inline ``#`` comments on unquoted values only when preceded by
+    whitespace so URL fragments (``https://host#frag``) are preserved. Does
+    not perform shell ``${VAR}`` interpolation. A missing file returns ``{}``.
     """
     result: dict[str, str] = {}
     if not path.is_file():
@@ -90,9 +93,18 @@ def _parse_env_file(path: Path) -> dict[str, str]:
         if key.startswith("export "):
             key = key[7:].strip()
         value = value.strip()
-        if len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0]:
-            value = value[1:-1]
-        result[key] = value
+        if value and value[0] in ("'", '"'):
+            quote = value[0]
+            end = value.find(quote, 1)
+            if end != -1:
+                value = value[1:end]
+            else:
+                value = value.strip('"').strip("'")
+        else:
+            if " #" in value or "\t#" in value:
+                value = value.split(" #", 1)[0].split("\t#", 1)[0].rstrip()
+        if key:
+            result[key] = value
     return result
 
 
