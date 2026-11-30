@@ -153,6 +153,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   hooks that called it were cleared on 2026-10-29, so `outbox` is an unknown
   subcommand again (exit 2). `agent-notes init <repo>` still removes the old
   hook if a copy resurfaces, and `doctor`'s `legacy_outbox` check stays.
+- **The regista mirror columns (Plan 026 Phase 4, migrations `870` and
+  `871`).** Two steps, in this order, after a backup:
+  1. Apply `870_regista_provenance.sql` on its own
+     (`agent-notes-migrate --file <checkout>/schema/870_regista_provenance.sql`;
+     `--all` and `agent-notes-setup` would also apply 871). It is additive:
+     it creates `regista_provenance` (`entity_kind`, `local_id` = `work_items.entity_id`
+     or `memories.id`, `regista_id`, `project_id`, `label`) and copies every
+     non-null `work_items.regista_work_item_id` and `memories.regista_note_id`
+     into it. Code that still reads the columns is unaffected.
+  2. Deploy this release to every host. The seal and the knowledge provider
+     read the regista ids from `regista_provenance` from now on.
+  3. Apply `871_drop_regista_mirror_columns.sql` (`agent-notes-migrate --all`,
+     which re-runs 870 as a no-op and records both). It locks `work_items` and
+     `memories` (ACCESS EXCLUSIVE, 5 s lock timeout), refuses while any row
+     has `pending_sync = true` or `regista_provenance` is missing, tops up the
+     copy, then drops `work_items.regista_work_item_id`,
+     `work_items.pending_sync`, `memories.regista_note_id`,
+     `memories.pending_sync` and their four indexes.
+
+  An older release must not run against the dropped columns: its seal would
+  write a null regista id into append-only ops. JSON output changes once 871
+  is applied: work-item and breadcrumb `--json` output that prints the whole
+  cache row (`get`, `query`/`find`, `file`, `update`, `close`, `review list`
+  and the like) no longer includes `regista_work_item_id` or `pending_sync`.
+  The knowledge provider's `agent-notes.knowledge.v1` output does not change:
+  `entity_ref`, `authority`, `authority_state`, `signed_records` and
+  `native_records` now come from `regista_provenance`, and `pending_sync` is
+  always 0 (nothing has set it since the outbox was deleted).
+- **`install-harness` cleanup of regista settings.** Earlier releases removed
+  the `REGISTA_DSN`, `REGISTA_KEY_PATH`, `REGISTA_REQUIRE_SSL` and
+  `AGENT_NOTES_REGISTA_WRITES` entries (and the `regista.*` config keys) they
+  had written. That one-release cleanup is deleted; a re-install no longer
+  touches them. `AGENT_NOTES_REGISTA_WRITES` still refuses every write
+  (`RETIRED_SETTING`), and `doctor`'s `retired_settings` check still fails on
+  it.
 
 ### Changed
 

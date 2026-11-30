@@ -372,6 +372,14 @@ def list_memories(
         return [dict(r) for r in cur.fetchall()]
 
 
+# The regista note id a memory had before Plan 026, from ``regista_provenance``
+# (migration 870). The knowledge provider's v1 output still reports it.
+_REGISTA_ID_SQL = (
+    "(SELECT rp.regista_id FROM regista_provenance rp "
+    "WHERE rp.entity_kind = 'memory' AND rp.local_id = memories.id::text)"
+)
+
+
 def browse_knowledge(
     workspace_id: int,
     project_id: int | None = None,
@@ -395,8 +403,8 @@ def browse_knowledge(
         cur.execute(
             f"""
             SELECT id, workspace_id, project_id, name, memory_type,
-                   LEFT(body, 240) AS body_preview, attributes, regista_note_id,
-                   pending_sync, created_at, updated_at
+                   LEFT(body, 240) AS body_preview, attributes,
+                   {_REGISTA_ID_SQL} AS regista_id, created_at, updated_at
             FROM memories
             WHERE {" AND ".join(conditions)}
             ORDER BY updated_at DESC
@@ -412,9 +420,9 @@ def get_knowledge_memory(workspace_id: int, project_id: int, name: str) -> dict 
     with _conn() as conn:
         cur = conn.cursor(row_factory=dict_row)
         cur.execute(
-            """
+            f"""
             SELECT id, workspace_id, project_id, name, memory_type, body, attributes,
-                   supersedes, regista_note_id, pending_sync, created_at, updated_at
+                   supersedes, {_REGISTA_ID_SQL} AS regista_id, created_at, updated_at
             FROM memories WHERE project_id = %s AND workspace_id = %s
             AND name = %s AND active = true
             """,
@@ -458,7 +466,7 @@ def search_memories_exact(
         cur.execute(
             f"""
             SELECT id, workspace_id, project_id, name, memory_type, body,
-                   attributes, regista_note_id, pending_sync, created_at, updated_at
+                   attributes, {_REGISTA_ID_SQL} AS regista_id, created_at, updated_at
             FROM memories
             WHERE {" AND ".join(conditions)}
             ORDER BY
@@ -488,8 +496,7 @@ def knowledge_index_health(
             f"""
             SELECT count(*) AS total,
                    count(*) FILTER (WHERE embedding IS NOT NULL) AS vector_indexed,
-                   count(*) FILTER (WHERE pending_sync) AS pending_sync,
-                   count(*) FILTER (WHERE regista_note_id IS NOT NULL) AS signed,
+                   count({_REGISTA_ID_SQL}) AS signed,
                    max(updated_at) AS latest_update
             FROM memories
             WHERE {" AND ".join(conditions)}
@@ -521,7 +528,7 @@ def search_knowledge_semantic(
         cur.execute(
             f"""
             SELECT id, workspace_id, project_id, name, memory_type, body,
-                   attributes, regista_note_id, pending_sync,
+                   attributes, {_REGISTA_ID_SQL} AS regista_id,
                    1 - (embedding <=> %s::vector) AS score,
                    created_at, updated_at
             FROM memories

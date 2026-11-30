@@ -9,6 +9,11 @@ sealing, and the native writes that seal lazily, reproduce the cache.
 
 The one-shot bulk backfill that drove these seals at the Plan 025 cutover was
 deleted in Plan 026; its dry-run, import and reporting cases went with it.
+
+Since migration 870 (Plan 026 Phase 4) the seal reads a row's regista id from
+``regista_provenance``, not from a ``work_items`` column (871 drops it), so the
+fixtures record it there. ``tests/test_regista_mirror_migrations.py`` covers
+the migrations.
 """
 
 from __future__ import annotations
@@ -73,7 +78,10 @@ def _write_cache_row(
     embedding: list[float] | None = None,
     regista_work_item_id: str | None = None,
 ) -> dict:
-    """Upsert a cache row directly, writing no ops (as the regista path did)."""
+    """Upsert a cache row directly, writing no ops (as the regista path did).
+
+    The regista id goes where migration 870 moved it: ``regista_provenance``.
+    """
     with _conn() as conn:
         body_hash = kernel.store_blob(conn, body)
         conn.execute(
@@ -81,8 +89,8 @@ def _write_cache_row(
             INSERT INTO work_items
                 (entity_id, project_id, identifier, title, body_hash, kind, status,
                  severity, external_refs, diagnostic_keys, embedding,
-                 frontmatter_version, regista_work_item_id)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, %s)
+                 frontmatter_version)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1)
             ON CONFLICT (project_id, identifier) DO UPDATE SET
                 title = EXCLUDED.title,
                 body_hash = EXCLUDED.body_hash,
@@ -92,7 +100,6 @@ def _write_cache_row(
                 external_refs = EXCLUDED.external_refs,
                 diagnostic_keys = EXCLUDED.diagnostic_keys,
                 embedding = COALESCE(EXCLUDED.embedding, work_items.embedding),
-                regista_work_item_id = EXCLUDED.regista_work_item_id,
                 updated_at = now()
             """,
             (
@@ -107,8 +114,15 @@ def _write_cache_row(
                 psycopg.types.json.Jsonb(external_refs or {}),
                 psycopg.types.json.Jsonb(diagnostic_keys or {}),
                 _vec_literal(embedding) if embedding is not None else None,
-                regista_work_item_id or str(uuid.uuid4()),
             ),
+        )
+        conn.execute(
+            """
+            INSERT INTO regista_provenance (entity_kind, local_id, regista_id, project_id, label)
+            VALUES ('work_item', %s, %s, %s, %s)
+            ON CONFLICT (entity_kind, local_id) DO UPDATE SET regista_id = EXCLUDED.regista_id
+            """,
+            (entity_id, regista_work_item_id or str(uuid.uuid4()), project.id, identifier),
         )
         conn.commit()
     return _cache_row(project, identifier)

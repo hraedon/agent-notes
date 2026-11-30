@@ -15,7 +15,7 @@ Conventions and quick reference for agents (and humans) working on agent-notes.
 2. **Then:** `plans/003-drop-projection-add-web-frontend.md` for the projection-removal and web frontend changes (Phase 8a — complete).
 3. **Then:** `plans/004-flatten-cli-and-async-bridge.md` for the MCP->CLI flattening (Phase 9a–9d — complete).
 4. **Then:** `plans/007-lifecycle-enforcement-spine.md` for the lifecycle enforcement and cross-harness instantiation (Piece 0–2 complete).
-5. **Then:** `plans/008-work-log-coordination-kernel.md` for the op-CRDT work log, provenance, and cross-project coordination (P0–P4 complete; Tier A shipped — regista coordinator is an optional L3 layer, not yet attached).
+5. **Then:** `plans/008-work-log-coordination-kernel.md` for the op-CRDT work log, provenance, and cross-project coordination (P0–P4 complete; Tier A shipped. Claims are local leases; the Tier B coordinator stub was deleted in Plan 026 D1).
 6. **Then:** `plans/016-review-gate-cli-and-work-item-split.md` for the `work-item review` CLI surface and the `core/work_item/` subpackage split (`work_item_model.py` is now a thin dispatch facade).
 7. **For the next architecture arcs:** `plans/025-coordination-after-aos.md`
    (memory tiers, mailbox, wake; implemented), then
@@ -58,24 +58,29 @@ One Postgres database (`agent_notes`), one Python package (`agent_notes`), one `
 - **`links` table accepts dangling rows**; filter at query time. `links_audit` reports orphans (Phase 6.3).
 - **DB is the only source of truth** (decision 39, Plan 003). Markdown projection was removed in Phase 8a. No files are written to disk by the servers.
 
-## Canonical v6 actor and producer identity
+## Actor and producer identity
 
-Every authored write resolves one canonical principal before it reaches
-regista. The precedence is `AGENT_NOTES_ACTOR_ID` over `REGISTA_PRINCIPAL_ID`,
-with both values using the normal process-env / per-user `suite.env` / system
-`suite.env` layering. Principal IDs must use the canonical grammar
-(`core/actor.py`, vendored from regista 0.7.2), for
-example `agent:worker`, `human:operator`, or `service:hooks`; missing or
-invalid identity fails closed. There are no per-command actor or model-lineage
-overrides.
+Native Postgres is the only write path, so identity is recorded in the op-log
+and checked by agent-notes itself; nothing is signed or sent anywhere else.
 
-**Producer and the native review gate (Plan 026 D2).** Every authored
-work-item op carries a `producer` block inside its hashed payload: harness,
-model, coarse vendor lineage, and session. The model comes from
-`AGENT_NOTES_MODEL` (or the transitional `REGISTA_PRODUCER_MODEL`), otherwise
-from the calling session's model, which hooks register in
-`agent_sessions.model`. `model_lineages` (data, migration 860) maps models to
-vendor lineages.
+**Actor.** Every authored work-item write resolves one canonical principal
+through `core/actor.py::write_actor`, which refuses the retired regista writes
+setting and then calls `resolve_actor`. The precedence is
+`AGENT_NOTES_ACTOR_ID` over `REGISTA_PRINCIPAL_ID` (the suite principal name,
+kept), each read through the normal process-env / per-user `suite.env` /
+system `suite.env` layering. Principal IDs use the canonical `kind:subject`
+grammar in `core/actor.py`, for example `agent:worker`, `human:operator` or
+`service:hooks`. Missing or invalid identity fails closed: the CLI prints a
+named error envelope and writes nothing. There are no per-command actor or
+model overrides. The actor is stored as `op_log.actor_id` on every op.
+
+**Producer and the review gate (Plan 026 D2).** Every authored work-item op
+carries a `producer` block inside its hashed payload: harness, model, coarse
+vendor lineage, and session. The model comes from `AGENT_NOTES_MODEL` (or the
+transitional `REGISTA_PRODUCER_MODEL`), otherwise from the calling session's
+model, which hooks register in `agent_sessions.model`. The harness comes from
+`AGENT_NOTES_HARNESS` (or `REGISTA_PRODUCER_HARNESS`), otherwise the session.
+`model_lineages` (data, migration 860) maps models to vendor lineages.
 
 `work-item review pass|accept`, and any close or update that completes review
 work, run `core/work_item/_independence.py::check`. The reviewer must have a
@@ -85,29 +90,26 @@ reviewers skip the lineage check, not the actor check.
 `--same-lineage-acknowledged REASON` overrides and records why. `--attempt ID`
 applies a validated delegated review (Plan 023/025) as the reviewer, once.
 
-This is cooperative enforcement: identity is self-reported. It prevents
-accidental self-approval and records overrides; it is not authentication.
+**Integrity, not authentication.** Identity is self-reported, so this is
+cooperative enforcement: it prevents accidental self-approval and records
+overrides. Ops are not signed. `kernel.commit_op` still wraps each op in a DSSE
+envelope with the placeholder `NullSigner` (outside the `op_id` hash); the real
+integrity check is the hash chain, where each `op_id` hashes the payload and
+its parents, and `agent-notes verify run` checks it and the fold.
 
-The write path resolves the ambient actor through `core/actor.py::write_actor`
-(which refuses the retired regista writes setting, then calls `resolve_actor`).
-The CLI renders configuration failures as a named error envelope; nothing is
-written. Memories and
-reflections use the same canonical actor, but remain non-workflow note entities
-and do not participate in the work-item review gate.
-
-**Regista configuration is retired (Plan 026 D1).** `REGISTA_DSN`,
-`REGISTA_KEY_PATH` and `REGISTA_REQUIRE_SSL` are no longer read.
-`AGENT_NOTES_REGISTA_WRITES=1` (or `regista.writes_enabled` in `config.json`)
-makes every write fail with `RETIRED_SETTING`, and `doctor` reports it as the
+**Regista is history.** The regista write-through, its mirror columns and the
+library dependency are gone (Plan 026 D1, D3, Phase 4). Regista ids from that
+era are kept as provenance in `regista_provenance` (migration 870; 871 drops
+the columns), which the seal and the knowledge provider read. `REGISTA_DSN`, `REGISTA_KEY_PATH` and `REGISTA_REQUIRE_SSL` are not
+read. `AGENT_NOTES_REGISTA_WRITES=1` (or `regista.writes_enabled` in
+`config.json`), or a secret-backend ref as the DSN (`env:`, `file:`,
+`literal:`, `vault:`, `azure:`), makes every write fail with
+`RETIRED_SETTING`, and `doctor` reports the writes setting as the
 `retired_settings` check; see `docs/spikes/025-regista-cutover.md`.
-`install-harness` removes the regista entries it wrote earlier. The regista
-library is no longer a dependency (Plan 026 D3): the principal grammar lives in
-`core/actor.py`, the envelope's `ErrorCode` vocabulary in `core/errors.py`
-(`tests/test_error_envelope.py` pins the JSON). Action delegation
-(`AGENT_NOTES_ACTION_DELEGATION_PATHS`) is deleted and the setting is ignored;
-a secret-backend ref as the DSN (`env:`, `file:`, `literal:`, `vault:`,
-`azure:`) fails with `RETIRED_SETTING`. The `REGISTA_PRINCIPAL_ID` and
-`REGISTA_PRODUCER_*` names stay.
+`install-harness` writes no regista settings. The principal grammar
+(`core/actor.py`) and the envelope's `ErrorCode` vocabulary (`core/errors.py`,
+pinned by `tests/test_error_envelope.py`) were vendored from regista 0.7.2, so
+some grammar error messages still cite regista's `TRUST-DOMAIN.md`.
 
 **Checking the wiring: `agent-notes invariants probe`** (WI-071). This is the
 read-only probe the suite genesis gate consumes
