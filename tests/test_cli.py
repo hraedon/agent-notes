@@ -1480,3 +1480,44 @@ def test_outbox_is_no_longer_a_command(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         cli_mod.main()
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("noun", ["work-item", "breadcrumb"])
+def test_custom_id_lookup_names_the_workspace_in_global_scope(default_project, noun):
+    """WI-102 review: a custom identifier is looked up exactly (no embedding),
+    and global labels carry the workspace, since two workspaces can each have
+    a project with the same slug."""
+    from agent_notes.core import db as _db
+    from agent_notes.core.work_item_model import WorkItemModel
+
+    ident = f"RETRY-{noun.upper()}"
+    lab = _db.get_or_create_workspace("lab", "Lab Workspace")
+    lab_sf2 = _db.get_or_create_project(
+        lab.id, slug="sf2", name="sf2", repo_root=os.path.abspath("/projects/lab-sf2")
+    )
+    # Vocabularies are per workspace and only `default` is seeded; copy them.
+    with _db.get_pool().connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO vocabularies
+                (workspace_id, kind_namespace, name, is_terminal, is_open, sort_order)
+            SELECT %s, kind_namespace, name, is_terminal, is_open, sort_order
+            FROM vocabularies WHERE workspace_id = %s
+            ON CONFLICT DO NOTHING
+            """,
+            (lab.id, default_project.workspace_id),
+        )
+    for proj in (default_project, lab_sf2):
+        WorkItemModel.file_work_item(
+            proj.id,
+            identifier=ident,
+            title=f"Custom ID {noun}",
+            kind="task",
+            status="open",
+            embedding=[0.0] * 768,
+        )
+
+    r = _run(noun, "find", "--text", ident, "--scope", "global", check=False)
+    assert r.returncode == 0, r.stderr
+    assert f"default/sf2/{ident}" in r.stdout
+    assert f"lab/sf2/{ident}" in r.stdout

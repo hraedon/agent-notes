@@ -457,6 +457,39 @@ def report_resolution_failure(
     )
 
 
+# WI-102: identifiers are unique only within a project. query_work_items caps
+# every query at 200 rows; a cross-project exact lookup asks for all of them.
+_CROSS_PROJECT_ID_LIMIT = 200
+
+
+def exact_identifier_rows(model: Any, text: str, project_id: int | None, workspace_id: int | None):
+    """Every work item whose identifier is exactly *text* in the scope.
+
+    Project scope has at most one. Workspace and global scope can have one per
+    project, so all of them come back (up to the query cap of 200).
+    """
+    return model.query_work_items(
+        project_id=project_id,
+        workspace_id=workspace_id,
+        identifier=text,
+        limit=1 if project_id is not None else _CROSS_PROJECT_ID_LIMIT,
+    )
+
+
+def scoped_identifier_label(row: dict, project_id: int | None, ws_slugs: dict[int, str]) -> str:
+    """``WI-1`` in project scope, ``proj/WI-1`` in a workspace, ``ws/proj/WI-1`` globally.
+
+    *ws_slugs* is empty except in global scope, where two workspaces can each
+    have a project with the same slug.
+    """
+    ident = row["identifier"]
+    if project_id is not None or not row.get("project_slug"):
+        return ident
+    label = f"{row['project_slug']}/{ident}"
+    ws = ws_slugs.get(row.get("workspace_id"))
+    return f"{ws}/{label}" if ws else label
+
+
 def read_body_arg(body: str) -> str:
     """Read UTF-8 body text from stdin when *body* is ``'-'``; otherwise return *body*."""
     return sys.stdin.read() if body == "-" else body

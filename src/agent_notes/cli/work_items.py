@@ -12,10 +12,12 @@ from agent_notes.cli.common import (
     _add_common,
     _print_sub_help,
     emit_error,
+    exact_identifier_rows,
     exception_detail,
     read_body_arg,
     report_resolution_failure,
     sanitize_diagnose_output,
+    scoped_identifier_label,
     strip_work_item_embedding,
 )
 
@@ -258,22 +260,19 @@ def cmd_wi_find(args: argparse.Namespace) -> int:
     semantic_limit: int | None = None
     if args.text:
         text = args.text.strip()
-        if text.isdigit() or (text.startswith("WI-") and text[3:].isdigit()):
+        # WI-102: try the identifier first, whatever its format (custom IDs
+        # like WI-RETRY included), so an exact match never needs an embedding.
+        exact_id_rows = exact_identifier_rows(WorkItemModel, text, proj_id, ws_id)
+        if exact_id_rows:
+            rows = exact_id_rows
+        elif text.isdigit() or (text.startswith("WI-") and text[3:].isdigit()):
+            # No exact match: a partial ID matches within the recent items.
             rows = WorkItemModel.query_work_items(
                 project_id=proj_id,
                 workspace_id=ws_id,
-                identifier=text,
-                # WI-102: an identifier is unique only within a project, so a
-                # workspace or global lookup must return every match.
-                limit=1 if proj_id is not None else min(args.limit or 50, 200),
+                limit=min(args.limit or 50, 200),
             )
-            if not rows:
-                rows = WorkItemModel.query_work_items(
-                    project_id=proj_id,
-                    workspace_id=ws_id,
-                    limit=min(args.limit or 50, 200),
-                )
-                rows = [r for r in rows if text.lower() in r["identifier"].lower()]
+            rows = [r for r in rows if text.lower() in r["identifier"].lower()]
         else:
             vec = embed(args.text, task="query").tolist()
             semantic_limit = min(args.limit or 10, 50)
@@ -321,13 +320,12 @@ def cmd_wi_find(args: argparse.Namespace) -> int:
             print("No work items found.")
         else:
             print(f"{len(rows)} work item(s) found:")
+            ws_slugs = {w.id: w.slug for w in list_workspaces()} if scope == "global" else {}
             for r in rows:
                 # Outside project scope the same identifier can name items
-                # in several projects (WI-102), so say which project.
-                where = f"{r['project_slug']}/" if proj_id is None and r.get("project_slug") else ""
-                print(
-                    f"- **{where}{r['identifier']}** ({r['kind']} / {r['status']}) — {r['title']}"
-                )
+                # in several projects (WI-102), so say which one.
+                label = scoped_identifier_label(r, proj_id, ws_slugs)
+                print(f"- **{label}** ({r['kind']} / {r['status']}) — {r['title']}")
         if semantic_cut_full:
             print(
                 f"(top {semantic_limit} by similarity — exact title matches are always "
