@@ -81,11 +81,15 @@ function invokeAgentNotes(args, timeoutMs = ORIENT_TIMEOUT_MS, opts = {}) {
     let stdout = "";
     let stderr = "";
 
+    // Decode as a stream: a per-chunk toString() splits a multibyte UTF-8
+    // character that straddles two chunks into replacement characters.
+    proc.stdout.setEncoding("utf8");
+    proc.stderr.setEncoding("utf8");
     proc.stdout.on("data", (chunk) => {
-      stdout += chunk.toString();
+      stdout += chunk;
     });
     proc.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
+      stderr += chunk;
     });
 
     proc.on("error", (err) => {
