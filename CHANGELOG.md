@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A work-item lease belongs to the session that claimed it (WI-090).**
+  `work-item heartbeat` and `release` matched the lease by item alone, so
+  another actor or another session could renew or drop someone else's lease
+  and let the item run twice. `claim` now records the claiming session in
+  `work_item_leases.session_key`, and heartbeat and release need that session
+  and the claiming actor. A lease with no session (written before this change,
+  or claimed where no session resolves) is held by its actor. An expired lease
+  keeps its owner until a claim takes it over. A refusal writes nothing and
+  returns the new `LEASE_NOT_OWNED` error code (exit 4), with the holder and
+  the caller in `detail`. Apply migration `862`.
 - **Repeated work-item ops no longer collide.** An `op_id` was a pure content
   hash and every native op parents the entity, so a second identical
   heartbeat (same actor and TTL), a field set back to an earlier value, a

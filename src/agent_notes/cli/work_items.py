@@ -892,6 +892,17 @@ def cmd_wi_rebuild_cache(args: argparse.Namespace) -> int:
     return EXIT_SUCCESS
 
 
+def _emit_coded(exc: AgentNotesError, use_json: bool) -> int:
+    """Render a coded lease refusal (e.g. ``LEASE_NOT_OWNED``, WI-090) as a conflict."""
+    return emit_error(
+        exc.code,
+        exc.message,
+        use_json=use_json,
+        detail=exc.detail,
+        exit_code=EXIT_CONFLICT,
+    )
+
+
 def cmd_wi_claim(args: argparse.Namespace) -> int:
     """Claim a work item (P4)."""
     use_json = getattr(args, "json", False)
@@ -942,6 +953,8 @@ def cmd_wi_release(args: argparse.Namespace) -> int:
             project_id=proj_id,
             identifier=args.identifier,
         )
+    except AgentNotesError as exc:
+        return _emit_coded(exc, use_json)
     except ValueError as exc:
         return emit_error(
             "VALIDATION_FAILED",
@@ -975,6 +988,8 @@ def cmd_wi_heartbeat(args: argparse.Namespace) -> int:
             identifier=args.identifier,
             ttl_seconds=args.ttl,
         )
+    except AgentNotesError as exc:
+        return _emit_coded(exc, use_json)
     except ValueError as exc:
         return emit_error(
             "VALIDATION_FAILED",

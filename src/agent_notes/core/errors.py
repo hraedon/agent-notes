@@ -51,6 +51,9 @@ class ErrorCode(StrEnum):
     VALIDATION_FAILED = "VALIDATION_FAILED"
     OPERATION_FAILED = "OPERATION_FAILED"
     CHECKOUT_CONFLICT = "CHECKOUT_CONFLICT"
+    # Heartbeat or release of a lease another session or actor holds (WI-090);
+    # detail names the lease owner and the caller.
+    LEASE_NOT_OWNED = "LEASE_NOT_OWNED"
     # `memory add` near-duplicate gate (Plan 027 WI-1.1); detail lists candidates.
     POSSIBLE_DUPLICATE = "POSSIBLE_DUPLICATE"
     # Sessions and messaging.
