@@ -32,6 +32,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **An exact-ID `find` outside project scope returns every match** (WI-102).
+  Identifiers are unique only within a project, but `work-item find` and
+  `breadcrumb find` with `--scope workspace` or `--scope global` asked for one
+  row, so `--text WI-001` silently showed an arbitrary project's WI-001. They
+  now return all of them (up to the query cap of 200), and the text output
+  names where each one lives: `sf2/WI-001` in a workspace, `default/sf2/WI-001`
+  globally. JSON rows already carried `project_slug` and `workspace_id`. An
+  identifier-shaped query (`WI-102`, `BC-025`, a custom `WI-RETRY`) is tried
+  as an exact identifier first, so it needs no embedding; a plain word stays a
+  text search. An explicit `--limit` caps the cross-project lookup, and a
+  note on stderr says when the cap may have dropped matches.
 - **Redirected output is UTF-8 on Windows** (WI-094). A pipe or file got the
   ANSI code page (cp1252), so `work-item review --help` crashed on its arrows
   and hook, orient and `work-item get` text reached harnesses with non-cp1252

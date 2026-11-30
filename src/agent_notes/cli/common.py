@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -455,6 +456,64 @@ def report_resolution_failure(
         use_json=use_json,
         exit_code=code,
     )
+
+
+# WI-102: identifiers are unique only within a project. query_work_items caps
+# every query at 200 rows; a cross-project exact lookup asks for all of them.
+_CROSS_PROJECT_ID_LIMIT = 200
+_IDENTIFIER_SHAPE = re.compile(r"[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def looks_like_identifier(text: str) -> bool:
+    """``WI-102``, ``BC-025``, ``WI-RETRY`` or bare digits, never a plain word.
+
+    A plain word (``retry``) stays a free-text search even if some item uses
+    it as its identifier, so an ID can't hide text matches.
+    """
+    return text.isdigit() or _IDENTIFIER_SHAPE.fullmatch(text) is not None
+
+
+def exact_identifier_rows(
+    model: Any,
+    text: str,
+    project_id: int | None,
+    workspace_id: int | None,
+    limit: int | None = None,
+):
+    """Every work item whose identifier is exactly *text* in the scope.
+
+    Project scope has at most one. Workspace and global scope can have one per
+    project: all of them come back, up to an explicit *limit* or the query cap
+    of 200, with a note on stderr when the cut may have dropped some.
+    """
+    if not looks_like_identifier(text):
+        return []
+    if project_id is not None:
+        return model.query_work_items(project_id=project_id, identifier=text, limit=1)
+    cap = min(limit, _CROSS_PROJECT_ID_LIMIT) if limit else _CROSS_PROJECT_ID_LIMIT
+    rows = model.query_work_items(
+        project_id=None, workspace_id=workspace_id, identifier=text, limit=cap
+    )
+    if len(rows) >= cap:
+        print(
+            f"note: showing the first {cap} projects with {text}; more may exist",
+            file=sys.stderr,
+        )
+    return rows
+
+
+def scoped_identifier_label(row: dict, project_id: int | None, ws_slugs: dict[int, str]) -> str:
+    """``WI-1`` in project scope, ``proj/WI-1`` in a workspace, ``ws/proj/WI-1`` globally.
+
+    *ws_slugs* is empty except in global scope, where two workspaces can each
+    have a project with the same slug.
+    """
+    ident = row["identifier"]
+    if project_id is not None or not row.get("project_slug"):
+        return ident
+    label = f"{row['project_slug']}/{ident}"
+    ws = ws_slugs.get(row.get("workspace_id"))
+    return f"{ws}/{label}" if ws else label
 
 
 def read_body_arg(body: str, *, use_json: bool = False) -> str:
