@@ -10,9 +10,10 @@ sealing, and the native writes that seal lazily, reproduce the cache.
 The one-shot bulk backfill that drove these seals at the Plan 025 cutover was
 deleted in Plan 026; its dry-run, import and reporting cases went with it.
 
-Since migration 870 (Plan 026 Phase 4) a row's regista id lives in
-``regista_provenance``, not in a ``work_items`` column, so the fixtures record
-it there. ``tests/test_drop_regista_mirror_columns.py`` covers the migration.
+Since migration 870 (Plan 026 Phase 4) the seal reads a row's regista id from
+``regista_provenance``, not from a ``work_items`` column (871 drops it), so the
+fixtures record it there. ``tests/test_regista_mirror_migrations.py`` covers
+the migrations.
 """
 
 from __future__ import annotations

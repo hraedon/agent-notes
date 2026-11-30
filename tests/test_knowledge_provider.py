@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 
@@ -87,17 +88,35 @@ def test_detail_returns_full_body_and_native_authority(monkeypatch, scope) -> No
     assert result.item.authority_state is KnowledgeState.CURRENT
 
 
-def test_detail_payload_keeps_the_v1_authority_fields(monkeypatch, scope) -> None:
-    # Plan 026 Phase 4 dropped the regista mirror columns. The v1 fields stay,
-    # with every note native: entity_ref null, authority agent-notes-native.
+def test_signed_projection_does_not_claim_verified_authority(monkeypatch, scope) -> None:
+    # The regista id comes from regista_provenance since Plan 026 Phase 4; the
+    # v1 output is what memories.regista_note_id produced before.
     from agent_notes.core import memory_model
 
-    monkeypatch.setattr(memory_model, "get_knowledge_memory", lambda *a: _row())
-    item = AgentNotesKnowledgeProvider().detail(scope, "deployment-notes").to_dict()["item"]
+    note_id = UUID("12345678-1234-5678-1234-567812345678")
+    monkeypatch.setattr(memory_model, "get_knowledge_memory", lambda *a: _row(regista_id=note_id))
 
-    assert item["entity_ref"] is None
-    assert item["authority"] == "agent-notes-native"
-    assert item["authority_state"] == "current"
+    result = AgentNotesKnowledgeProvider().detail(scope, "deployment-notes")
+
+    assert result.status.state is KnowledgeState.UNKNOWN
+    assert result.item is not None
+    assert result.item.entity_ref == str(note_id)
+    assert result.item.authority == "regista"
+
+
+def test_signed_and_native_browse_is_partial(monkeypatch, scope) -> None:
+    from agent_notes.core import memory_model
+
+    note_id = UUID("12345678-1234-5678-1234-567812345678")
+    monkeypatch.setattr(
+        memory_model,
+        "browse_knowledge",
+        lambda *a, **kw: [_row(name="native"), _row(name="signed", regista_id=note_id)],
+    )
+    result = AgentNotesKnowledgeProvider().browse(scope)
+
+    assert result.status.state is KnowledgeState.PARTIAL
+    assert "unverified projection" in " ".join(result.status.findings)
 
 
 def test_lexical_search_does_not_call_embedding(monkeypatch, scope) -> None:
@@ -139,23 +158,23 @@ def test_semantic_search_lazily_embeds_and_reports_incomplete_index(monkeypatch,
     assert result.items[0].score == 0.8
 
 
-def test_index_health_names_vector_gaps(monkeypatch, scope) -> None:
+def test_index_health_names_vector_gaps_and_signed_records(monkeypatch, scope) -> None:
     from agent_notes.core import memory_model
 
     monkeypatch.setattr(
         memory_model,
         "knowledge_index_health",
-        lambda *_: {"total": 4, "vector_indexed": 2, "latest_update": None},
+        lambda *_: {"total": 4, "vector_indexed": 2, "signed": 3, "latest_update": None},
     )
     result = AgentNotesKnowledgeProvider().index_health(scope)
 
     assert result.status.state is KnowledgeState.PARTIAL
     assert result.index is not None
     assert result.index.vector_missing == 2
-    # The v1 sync fields stay in the shape; every record is native.
+    # Nothing is pending since Plan 026 D1; signed comes from regista_provenance.
     assert result.index.pending_sync == 0
-    assert result.index.signed_records == 0
-    assert result.index.native_records == 4
+    assert result.index.signed_records == 3
+    assert result.index.native_records == 1
     assert result.index.semantic_search is KnowledgeState.PARTIAL
 
 
@@ -234,3 +253,4 @@ def test_model_lexical_search_and_index_health_use_real_postgres(ephemeral_db) -
     assert posture["total"] == 1
     assert posture["vector_indexed"] == 0
     assert "pending_sync" not in posture
+    assert posture["signed"] == 0

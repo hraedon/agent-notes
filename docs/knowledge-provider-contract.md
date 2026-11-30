@@ -23,19 +23,23 @@ are sanitized; connection strings and exception text are not returned.
 
 ## Exact knowledge and search
 
-Browse and detail return exact note text from the agent-notes database, which
-is the only authority for notes since Plan 026. Every item names
-`agent-notes-native` as its authority, with authority state `current` and a
-null `entity_ref`. Dossier must render the returned state and must not
-substitute its own proof inference.
+Browse and detail return exact note text from the current agent-notes read
+model. Native notes name `agent-notes-native` as their authority. A note that
+was written as a signed regista note names regista as its authority, with its
+regista id as `entity_ref`, but the provider deliberately reports its
+authority state as `unknown`: reading agent-notes does not replay or verify
+the signed event chain. Mixed results are `partial`. Dossier must render the
+returned state and must not substitute its own proof inference.
 
-**Retired regista fields (Plan 026 Phase 4, 2026-11-30).** Before Plan 026, a
-row that referenced a regista note named regista as its authority, with state
-`unknown`, and pending outbox synchronization was `stale`. Migration 870
-dropped the columns behind that. The fields stay in the v1 shape with fixed
-values: item `entity_ref` is always null, and index posture reports
-`pending_sync` 0, `signed_records` 0 and `native_records` equal to
-`exact_records`. Removing them would need a schema-version bump.
+**Plan 026 Phase 4 (2026-11-30) keeps v1 output unchanged.** The regista ids
+used to come from `memories.regista_note_id`; they now come from
+`regista_provenance` (migration 870), and migration 871 drops the column. Item
+`entity_ref`, `authority` and `authority_state`, and the index posture's
+`signed_records` and `native_records`, are the same before and after.
+`pending_sync` is always 0 and no item is `stale` for pending synchronization:
+the outbox that set it was deleted in Plan 026 D1, and 871 refuses to run while
+any row is pending. Regista itself is retired, so no signed-read proof will
+replace the `unknown` state.
 
 Two search modes are explicit:
 

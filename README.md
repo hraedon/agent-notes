@@ -64,8 +64,8 @@ chain is the integrity check (`agent-notes verify run`). AGENTS.md
 §"Actor and producer identity" has the details.
 
 Regista is history. Its write-through was retired (Plan 025 D7) and deleted
-(Plan 026 D1), and migration 870 dropped its mirror columns, keeping the old
-regista ids in `regista_provenance`. `AGENT_NOTES_REGISTA_WRITES=1` (or
+(Plan 026 D1). Migration 870 keeps the old regista ids in
+`regista_provenance`, and 871 drops the mirror columns. `AGENT_NOTES_REGISTA_WRITES=1` (or
 `regista.writes_enabled` in `~/.config/agent-notes/config.json`) is an error on
 every write. `install-harness` writes no regista settings. The cutover runbook
 is `docs/spikes/025-regista-cutover.md`.

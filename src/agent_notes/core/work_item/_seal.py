@@ -17,9 +17,10 @@ already matches, so it is safe to call before every native mutation and from
 the one-shot bulk backfill that ran at the Plan 025 cutover.
 
 The regista id comes from ``regista_provenance`` (migration 870), which took
-over from the dropped ``work_items.regista_work_item_id`` column (Plan 026
+over from ``work_items.regista_work_item_id`` (dropped by 871, Plan 026
 Phase 4). It goes into both ops, as before: in the create stub it is what makes
-the stub's op_id equal a regista-era entity_id.
+the stub's op_id equal a regista-era entity_id. Reading the table, never the
+column, keeps the seal's output the same on either side of 871.
 """
 
 from __future__ import annotations

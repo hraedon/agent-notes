@@ -731,24 +731,36 @@ lineage.
       has no credentials for it;
     - every remaining worktree and untracked copy.
 
-### 2026-11-30: Phase 4 (D5), migration written, not yet applied
+### 2026-11-30: Phase 4 (D5), migrations written, not yet applied
 
-- **Migration `870_drop_regista_mirror_columns.sql`.** Not applied to
-  production; the owner applies it after a backup. It drops
-  `work_items.regista_work_item_id`, `work_items.pending_sync`,
-  `memories.regista_note_id`, `memories.pending_sync` and their four partial
-  indexes (`idx_work_items_regista_id`, `idx_work_items_pending_sync`,
-  `idx_memories_regista_note_id`, `idx_memories_pending_sync`). 810 and 830
-  created nothing else, and no view reads the columns. Numbered 870 so a
-  parallel `862_*` lease fix keeps its slot.
-  - D5's precondition is enforced in SQL: the migration raises, and the
-    runner's transaction rolls back, if any row has `pending_sync = true`.
-  - Each step is guarded on the column still existing, so a re-run is a no-op.
-  - `SET LOCAL lock_timeout = '5s'`: the drops need ACCESS EXCLUSIVE on both
-    tables, so a long-running reader makes the migration fail and need a
-    re-run instead of queueing every query behind it.
-  - The `imported_from_regista` marker lives in `change_log` payloads and is
-    untouched.
+- **Two migrations, applied in two steps.** Neither is applied to production;
+  the owner applies them after a backup. A first version (`f533eb2`) did the
+  copy and the drop in one migration. A Codex review (gpt-6.2-sol) pointed out
+  that rollout order could then corrupt seal history: old code sealing after
+  the drop reads `regista_work_item_id` as `None`, writes a snapshot op with a
+  null id, and for a chainless item hashes a different create payload, so the
+  root op_id no longer equals the legacy entity_id. Those ops are append-only
+  and can't be repaired. Now:
+  - **`870_regista_provenance.sql`** creates `regista_provenance` and copies
+    every non-null id into it. It is additive, so the code deployed today is
+    unaffected.
+  - **`871_drop_regista_mirror_columns.sql`** takes
+    `LOCK TABLE work_items, memories IN ACCESS EXCLUSIVE MODE` (fixed order,
+    `SET LOCAL lock_timeout = '5s'`) before anything else, so no writer can get
+    in between the checks and the drop. It then refuses if
+    `regista_provenance` is missing or any row has `pending_sync = true`
+    (D5's precondition), tops up the copy (`ON CONFLICT DO NOTHING`), and drops
+    `work_items.regista_work_item_id`, `work_items.pending_sync`,
+    `memories.regista_note_id`, `memories.pending_sync` and their four partial
+    indexes (`idx_work_items_regista_id`, `idx_work_items_pending_sync`,
+    `idx_memories_regista_note_id`, `idx_memories_pending_sync`). 810 and 830
+    created nothing else, and no view reads the columns.
+  - Every step in both is guarded on its column still existing, so a re-run is
+    a no-op. A refusal rolls the runner's transaction back. The
+    `imported_from_regista` marker lives in `change_log` payloads and is
+    untouched. Numbered 870/871 so a parallel `862_*` lease fix keeps its slot.
+  - This code reads only the side table, never the columns, so it behaves the
+    same on a schema with 870 alone and with both.
 - **Provenance: a side table, not a JSONB copy or a pre-drop seal.** The seal
   decides by drift: it folds the entity's ops and compares the fold with the
   cache row (`SEALED_FIELDS` plus the embedding). It writes ops only when they
@@ -756,8 +768,8 @@ lineage.
   makes the stub's op_id equal a regista-era entity_id) and in the snapshot.
   So the id is in the op-log only for rows the cutover backfill or a later
   write sealed. A natively filed item that was later mirrored to regista folds
-  cleanly, was never sealed, and has its regista id only in the dropped column
-  (98 rows folded cleanly at the cutover, per the 025 spike). Memories have no
+  cleanly, was never sealed, and has its regista id only in the column (98
+  rows folded cleanly at the cutover, per the 025 spike). Memories have no
   op-log at all. The options:
   - *Copy into `external_refs`/`diagnostic_keys`.* `work_items` has no other
     JSONB column, and those two are fold-owned: `fold_work_item` overwrites
@@ -770,23 +782,31 @@ lineage.
     already fold cleanly, so it would need a new forced-op mode, a Python step
     before the SQL migration, and thousands of new ops, and it does nothing
     for memories.
-  - *Chosen: `regista_provenance`*, created and filled in the same
-    transaction as the drop (`entity_kind`, `local_id` = `work_items.entity_id`
-    or `memories.id`, `regista_id`, `project_id`, `label`). It is pure SQL,
-    reads the source tables without writing them, so no trigger, `change_log`
-    row or `updated_at` changes, and it sits outside the cache, so no fold,
-    rebuild or verifier pass touches it. The seal now reads the id from it
-    (`_seal.regista_id`), so a row first sealed after the drop gets exactly
-    the ops it would have got before. Keys are the stable local identities,
-    with no foreign keys, so provenance outlives a deleted row.
-- **Code.** `_seal.py` reads `regista_provenance`; `memory_model`'s knowledge
-  queries no longer select the columns, and `knowledge_index_health` no longer
-  counts `pending_sync` or `signed`. `knowledge_provider` keeps the v1 shape
-  (`docs/knowledge-provider-contract.md` says removing a field needs a version
-  bump): `entity_ref` is always null, every item is `agent-notes-native` and
-  `current`, and the index posture's `pending_sync`/`signed_records` are 0 and
-  `native_records` equals `exact_records`. Work-item and breadcrumb `--json`
-  that print the whole cache row lose the two keys (CHANGELOG).
+  - *Chosen: `regista_provenance`* (`entity_kind`, `local_id` =
+    `work_items.entity_id` or `memories.id`, `regista_id`, `project_id`,
+    `label`). It is pure SQL and only reads the source tables, so no trigger,
+    `change_log` row or `updated_at` changes. It sits outside the cache, so no
+    fold, rebuild or verifier pass touches it. The seal reads the id from it
+    (`_seal.regista_id`), so a row first sealed after the drop gets exactly the
+    ops it would have got before. Keys are the stable local identities, with
+    no foreign keys, so provenance outlives a deleted row.
+- **Knowledge provider: v1 output unchanged.** The review also asked that
+  `agent-notes.knowledge.v1` (consumer: dossier) not change in place. The
+  knowledge queries in `memory_model` now take the regista note id from
+  `regista_provenance` (a scalar subquery; a join would make the
+  `project_id` filters ambiguous), and `knowledge_index_health` counts
+  `signed` from it. The provider computes `entity_ref`, `authority`,
+  `authority_state`, `signed_records` and `native_records` as it did before,
+  so a regista-linked note still names regista with state `unknown`.
+  - **One value is no longer read from data: `pending_sync`.** The item-level
+    `stale` state and the posture's `pending_sync` count came from the
+    `pending_sync` columns. They are now constant (not stale, 0), because the
+    column goes. That matches the old output only because nothing is pending:
+    the outbox that set it was deleted in Phase 2, and 871 refuses to run
+    while any row is pending. Between 870 and 871 a hypothetical pending row
+    would read as not stale.
+- **Other code.** Work-item and breadcrumb `--json` that print the whole cache
+  row lose the two keys once 871 is applied (CHANGELOG).
 - **Harness cleanup deleted.** `install-harness` no longer removes the regista
   keys earlier releases wrote (`_retire_env_claude`, `_retire_env_hermes`,
   `_retire_config_opencode`, the retired-key sets and the filter that stopped
@@ -795,43 +815,60 @@ lineage.
   hard-coded to `regista`. `RETIRED_SETTING` and doctor's `retired_settings`
   check stay as guards. A host not reinstalled since Phase 2 keeps any
   manifest-owned regista keys it still has; `AGENT_NOTES_REGISTA_WRITES` among
-  them still fails every write, and doctor names it.
+  them still fails every write, and doctor names it. The coordinator will
+  check `retired_settings` on every host during the deploy.
 - **Docs.** AGENTS.md's identity section is now "Actor and producer identity"
   and describes the native model: actor resolution, the producer block and
   review gate, unsigned ops with the hash chain as the integrity check, and
   regista as history. The README's banner, quickstart (`AGENT_NOTES_MODEL` /
   `AGENT_NOTES_HARNESS` instead of the `REGISTA_PRODUCER_*` exports) and a new
   "Identity and integrity" section match. `docs/note-entity-contract.md` is
-  marked historical. The vendored grammar messages that cite regista's
-  `TRUST-DOMAIN.md` are unchanged: `tests/test_error_envelope.py` pins them.
-- **Tests.** `tests/test_drop_regista_mirror_columns.py` builds a scratch
+  marked historical, and `docs/knowledge-provider-contract.md` says where the
+  regista fields now come from. The vendored grammar messages that cite
+  regista's `TRUST-DOMAIN.md` are unchanged: `tests/test_error_envelope.py`
+  pins them.
+- **Tests.** `tests/test_regista_mirror_migrations.py` builds a scratch
   database from every migration before 870 and seeds a never-sealed
   regista-era item, a sealed one, a native item later mirrored to regista
   (fold matches, no op carries its id), a native-only item, and memories with
-  and without a note id, active and superseded. It applies 870 through the
-  migration runner and checks that the columns and indexes are gone, the
-  provenance matches exactly, and no source row, `updated_at`, `change_log`
-  or `op_log` row changed. It then refolds the whole cache, runs the
-  cross-project `rebuild-cache`, makes a native write that lazily seals the
-  never-sealed item (its create stub's op_id is the entity_id and both ops
-  carry the regista id), refolds again, and verifies. Two more cases: the
-  migration refuses and rolls back with a `pending_sync` row, and a re-run is
-  a no-op. `tests/test_native_seal.py` fixtures now record the id in
-  `regista_provenance`.
-  - Full suite on Windows with Docker Desktop: **1745 passed**, 43 skipped,
-    10 deselected (8m29s). `ruff check src tests` is clean, and every touched
-    Python file passes `ruff format --check`.
-- **Production apply (not done).** Pre-flight, read-only:
-  `SELECT count(*) FROM work_items WHERE pending_sync` and the same on
-  `memories` must be 0, and the `regista_work_item_id`/`regista_note_id`
-  counts (2,286 and 138 on 2026-11-30) are what `regista_provenance` should
-  hold afterwards. Take a backup, then run `agent-notes-migrate --all`
-  (`--file` applies a file but does not record it in `schema_migrations`). On
-  about 2.8k work items and 0.7k memories the copy and the catalog-only column
-  drops should take well under a second; the only wait is for the locks.
-  Deploy the new code to every host around the same time. Old code against
-  the new schema breaks only the knowledge provider's queries, and an old seal
-  would put a null regista id in a new seal op (the table still has it). New
-  code against the old schema fails a write that needs a seal, because
-  `regista_provenance` doesn't exist yet; the transaction rolls back. Phase 4's
-  exit (migration applied with a backup) stays open until then.
+  and without a note id, active and superseded. Through the migration runner:
+  - 870 alone: the provenance matches exactly, the columns and indexes are
+    still there, and no source row, `updated_at`, `change_log` or `op_log` row
+    changed.
+  - The 870-only state with this code: a native write lazily seals the
+    never-sealed item (its create stub's op_id is the entity_id and both ops
+    carry the regista id), a full refold verifies, and the provider reads the
+    note id.
+  - 871 after 870: an id set in between is caught by the top-up; the columns
+    and indexes are gone; nothing else changed.
+  - After both: a full refold, the cross-project `rebuild-cache`, a lazy seal
+    and another refold keep the provenance and verify.
+  - The provider's v1 output (browse, both details, lexical search, index
+    health, minus `observed_at`) is identical before and after 871, and
+    matches the pre-Phase-4 values for a regista-linked and a native note.
+  - 871 refuses and rolls back with a `pending_sync` row, refuses without
+    870, and fails with `LockNotAvailable` while another session holds a read
+    lock, then succeeds once it is released. Re-running both is a no-op.
+  - `tests/test_native_seal.py` fixtures record the id in
+    `regista_provenance`.
+  - Full suite on Windows with Docker Desktop: **1751 passed**, 43
+    skipped, 10 deselected (9m19s).
+    `ruff check src tests` is clean, and every touched Python file passes
+    `ruff format --check`.
+- **Production apply (not done).**
+  1. Pre-flight, read-only: `SELECT count(*) FROM work_items WHERE
+     pending_sync` and the same on `memories` must be 0. Note the
+     `regista_work_item_id`/`regista_note_id` counts (2,286 and 138 on
+     2026-11-30): `regista_provenance` should hold the sum.
+  2. Backup, then apply 870 alone:
+     `agent-notes-migrate --file <checkout>/schema/870_regista_provenance.sql`.
+     Not `--all` or `agent-notes-setup` (an alias for `--all`): with this
+     release installed they would apply 871 too. `--file` does not record the
+     file in `schema_migrations`; step 4 re-runs it as a no-op and records it.
+  3. Deploy this release to every host and restart the dispatchers.
+  4. `agent-notes-migrate --all`. It applies 871 (and any other pending
+     migration, such as the `862_*` lease fix if merged by then). On about
+     2.8k work items and 0.7k memories, the copy and the catalog-only drops
+     take well under a second. The wait is for the locks: a long-running
+     transaction makes 871 fail after 5 s; re-run it.
+  Phase 4's exit (migration applied with a backup) stays open until then.

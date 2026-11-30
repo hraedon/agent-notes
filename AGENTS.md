@@ -99,8 +99,8 @@ its parents, and `agent-notes verify run` checks it and the fold.
 
 **Regista is history.** The regista write-through, its mirror columns and the
 library dependency are gone (Plan 026 D1, D3, Phase 4). Regista ids from that
-era are kept as provenance in `regista_provenance` (migration 870), which the
-seal reads. `REGISTA_DSN`, `REGISTA_KEY_PATH` and `REGISTA_REQUIRE_SSL` are not
+era are kept as provenance in `regista_provenance` (migration 870; 871 drops
+the columns), which the seal and the knowledge provider read. `REGISTA_DSN`, `REGISTA_KEY_PATH` and `REGISTA_REQUIRE_SSL` are not
 read. `AGENT_NOTES_REGISTA_WRITES=1` (or `regista.writes_enabled` in
 `config.json`), or a secret-backend ref as the DSN (`env:`, `file:`,
 `literal:`, `vault:`, `azure:`), makes every write fail with

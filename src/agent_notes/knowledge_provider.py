@@ -432,6 +432,7 @@ class AgentNotesKnowledgeProvider:
             raw = knowledge_index_health(workspace_id, project_id)
             total = int(raw.get("total") or 0)
             indexed = int(raw.get("vector_indexed") or 0)
+            signed = int(raw.get("signed") or 0)
             missing = max(total - indexed, 0)
             semantic_state = KnowledgeState.CURRENT if missing == 0 else KnowledgeState.PARTIAL
             state = semantic_state
@@ -442,11 +443,13 @@ class AgentNotesKnowledgeProvider:
                 exact_records=total,
                 vector_indexed=indexed,
                 vector_missing=missing,
-                # Kept for the v1 shape. Every note is native since Plan 026,
-                # so none awaits synchronization or names regista.
+                # v1 is unchanged by Plan 026 Phase 4. "Signed" notes are the
+                # ones with a regista id in regista_provenance. Nothing has
+                # been pending since the outbox went (Plan 026 D1), and
+                # migration 871 refused to run unless pending_sync was 0.
                 pending_sync=0,
-                signed_records=0,
-                native_records=total,
+                signed_records=signed,
+                native_records=max(total - signed, 0),
                 latest_update=_iso(raw.get("latest_update")),
                 semantic_search=semantic_state,
             )
@@ -546,6 +549,15 @@ def _item_from_row(
     preview_value = row.get("body_preview")
     if preview_value is None and body_value is not None:
         preview_value = str(body_value)[:240]
+    # The regista note id, from regista_provenance (migration 870). Before
+    # Plan 026 Phase 4 it came from memories.regista_note_id; the v1 output is
+    # the same. The local row names a signed regista entity, but this read did
+    # not replay/verify that entity's event chain, so do not turn its presence
+    # into a proof claim. Nothing is pending since Plan 026 D1, so the old
+    # pending -> stale branch is gone.
+    entity_ref_value = row.get("regista_id")
+    entity_ref = str(entity_ref_value) if entity_ref_value is not None else None
+    authority_state = KnowledgeState.UNKNOWN if entity_ref is not None else KnowledgeState.CURRENT
     return KnowledgeItem(
         name=name,
         workspace=workspace,
@@ -555,11 +567,9 @@ def _item_from_row(
         body=body,
         body_preview=str(preview_value or ""),
         attributes=dict(row.get("attributes") or {}),
-        # Native Postgres is the only authority (Plan 026). entity_ref stays
-        # in the v1 shape, always null.
-        entity_ref=None,
-        authority="agent-notes-native",
-        authority_state=KnowledgeState.CURRENT,
+        entity_ref=entity_ref,
+        authority="regista" if entity_ref is not None else "agent-notes-native",
+        authority_state=authority_state,
         created_at=_iso(row.get("created_at")),
         updated_at=_iso(row.get("updated_at")),
         score=float(row["score"]) if row.get("score") is not None else None,
