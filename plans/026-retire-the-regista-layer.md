@@ -889,3 +889,33 @@ lineage.
      take well under a second. The wait is for the locks: a long-running
      transaction makes 871 fail after 5 s; re-run it.
   Phase 4's exit (migration applied with a backup) stays open until then.
+
+### 2026-11-30: Phase 4 deploy, step 1 of 2 (Claude Opus 5.5, shodan)
+
+- **Merged:** PR #50 (`fdc253f`). Deployed together with PRs #48, #49 and #51
+  (`583f116`).
+- **Backup:** `/mnt/bulk/agent-notes-backups/agent_notes-pre-870-20261130T171549Z.dump`
+  (with `.sha256`; 323 MB, 200 tables with data), taken from mvmcc02 with
+  `pg_dump` 18 against the CNPG Postgres 17 primary.
+- **870 applied** with `agent-notes-migrate --file`. Pre-flight showed 0
+  `pending_sync` rows. `regista_provenance` holds 2,286 work-item and 138
+  memory rows, matching the non-null source columns.
+- **862 applied** (WI-090, plan 008) with `--file`, with 0 live leases.
+- **Ledger.** `schema_migrations` stops at 854: 860, 861, 862 and 870 were
+  all applied with `--file`, which doesn't record them. Don't run
+  `agent-notes-migrate --all` without checking that each unrecorded
+  migration is idempotent; apply 871 with `--file` too.
+- **Hosts.**
+  - shodan and mvmcc02 run wheel sha256 `68dd7f0e…` (built from `583f116`
+    with a clean tree). The previous wheel is in `wheels/prev-20261130/`.
+  - Dispatchers restarted. `doctor` is healthy on mvmcc02; on shodan only
+    the known `codex_harness` check fails. `retired_settings` is ok on both.
+  - mvmcc02's `install-harness all` reports the known preserved
+    `~/.claude/skills/steward-change/SKILL.md` conflict.
+- **mvmhermes01 was unreachable** (no route to host, no ping) and still runs
+  the old build.
+- **871 is held** until mvmhermes01 runs the new build. Old code sealing after
+  the drop is exactly the corruption 870/871 were split to avoid. Step 2:
+  1. Reinstall mvmhermes01 from the same wheel.
+  2. Take a fresh backup.
+  3. Apply 871 with `agent-notes-migrate --file`.
