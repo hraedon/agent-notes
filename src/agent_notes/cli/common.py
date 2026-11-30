@@ -516,9 +516,37 @@ def scoped_identifier_label(row: dict, project_id: int | None, ws_slugs: dict[in
     return f"{ws}/{label}" if ws else label
 
 
-def read_body_arg(body: str) -> str:
-    """Read UTF-8 body text from stdin when *body* is ``'-'``; otherwise return *body*."""
-    return sys.stdin.read() if body == "-" else body
+def read_body_arg(body: str, *, use_json: bool = False) -> str:
+    """Read UTF-8 body text from stdin when *body* is ``'-'``; otherwise return *body*.
+
+    Decodes the raw bytes as UTF-8 rather than trusting ``sys.stdin``'s text
+    layer: on Windows a piped stdin is decoded with the ANSI code page
+    (cp1252), which garbles every non-ASCII body and turns some bytes into
+    lone surrogates that Postgres then refuses. A leading BOM (PowerShell
+    can emit one) is dropped and line endings become LF, as the text
+    layer's universal newlines did. Bytes that aren't UTF-8 fail with
+    ``VALIDATION_FAILED`` before anything is written.
+    """
+    if body != "-":
+        return body
+    buffer = getattr(sys.stdin, "buffer", None)
+    if buffer is None:  # already-decoded text stream (tests, embedding callers)
+        return sys.stdin.read()
+    raw = buffer.read()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        code = emit_error(
+            "VALIDATION_FAILED",
+            "stdin body is not valid UTF-8; re-encode it as UTF-8 "
+            "(in Windows PowerShell 5.1: $OutputEncoding = [Text.UTF8Encoding]::new($false))",
+            use_json=use_json,
+            detail=str(exc),
+        )
+        raise SystemExit(code) from exc
+    # The text layer this replaces did universal-newline translation; keep it,
+    # or a CRLF file stores CRLF and prints back as CR CR LF on Windows.
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def strip_work_item_embedding(row: dict[str, Any]) -> dict[str, Any]:
@@ -561,7 +589,7 @@ def _output(data: Any, use_json: bool) -> None:
         from importlib.metadata import version
 
         payload = {"version": version("agent-notes"), **data}
-        print(json.dumps(payload, indent=2, default=str, ensure_ascii=False))
+        print(json.dumps(payload, indent=2, default=str))
     else:
         print(data)
 
