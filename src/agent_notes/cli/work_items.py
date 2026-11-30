@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from typing import Any
 
 from agent_notes.cli.common import (
@@ -918,20 +917,9 @@ def _lease_session_or_error(use_json: bool) -> tuple[Any, int | None]:
     from agent_notes.core.work_item._lease import LeaseSessionError, resolve_lease_session
 
     try:
-        session = resolve_lease_session()
+        return resolve_lease_session(), None
     except LeaseSessionError as exc:
         return None, _emit_lease_error(exc, use_json)
-    if not use_json:
-        for warning in session.warnings:
-            print(f"warning: {warning}", file=sys.stderr)
-    return session, None
-
-
-def _with_warnings(doc: dict, session: Any) -> dict:
-    """Add the session resolution's warnings to a JSON result, when there are any."""
-    if session.warnings:
-        doc["warnings"] = list(session.warnings)
-    return doc
 
 
 def cmd_wi_claim(args: argparse.Namespace) -> int:
@@ -944,7 +932,6 @@ def cmd_wi_claim(args: argparse.Namespace) -> int:
         report_resolution_failure(args, code)
         return code
 
-    from agent_notes.core.work_item._native import LeaseNotOwnedError
     from agent_notes.core.work_item_model import WorkItemModel
 
     session, rc = _lease_session_or_error(use_json)
@@ -957,7 +944,8 @@ def cmd_wi_claim(args: argparse.Namespace) -> int:
             ttl_seconds=args.ttl,
             lease_session=session,
         )
-    except LeaseNotOwnedError as exc:
+    except AgentNotesError as exc:
+        # LEASE_NOT_OWNED, or a session lookup failure (WI-090).
         return _emit_lease_error(exc, use_json)
     except ValueError as exc:
         return emit_error(
@@ -968,10 +956,17 @@ def cmd_wi_claim(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        doc = {"work_item": strip_work_item_embedding(wi)}
-        print(json.dumps(_with_warnings(doc, session), indent=2, default=str))
+        # The session the lease now belongs to (WI-090), so a caller that
+        # passed a bare AGENT_NOTES_SESSION ID can keep the full key.
+        doc = {
+            "work_item": strip_work_item_embedding(wi),
+            "lease_session_key": session.session_key,
+        }
+        print(json.dumps(doc, indent=2, default=str))
     else:
         print(f"Claimed: **{wi['identifier']}** (expires in {args.ttl}s)")
+        if session.session_key:
+            print(f"Lease session: {session.session_key}")
     return EXIT_SUCCESS
 
 
@@ -985,7 +980,6 @@ def cmd_wi_release(args: argparse.Namespace) -> int:
         report_resolution_failure(args, code)
         return code
 
-    from agent_notes.core.work_item._native import LeaseNotOwnedError
     from agent_notes.core.work_item_model import WorkItemModel
 
     session, rc = _lease_session_or_error(use_json)
@@ -997,7 +991,8 @@ def cmd_wi_release(args: argparse.Namespace) -> int:
             identifier=args.identifier,
             lease_session=session,
         )
-    except LeaseNotOwnedError as exc:
+    except AgentNotesError as exc:
+        # LEASE_NOT_OWNED, or a session lookup failure (WI-090).
         return _emit_lease_error(exc, use_json)
     except ValueError as exc:
         return emit_error(
@@ -1008,8 +1003,7 @@ def cmd_wi_release(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        doc = {"work_item": strip_work_item_embedding(wi)}
-        print(json.dumps(_with_warnings(doc, session), indent=2, default=str))
+        print(json.dumps({"work_item": strip_work_item_embedding(wi)}, indent=2, default=str))
     else:
         print(f"Released: **{wi['identifier']}**")
     return EXIT_SUCCESS
@@ -1025,7 +1019,6 @@ def cmd_wi_heartbeat(args: argparse.Namespace) -> int:
         report_resolution_failure(args, code)
         return code
 
-    from agent_notes.core.work_item._native import LeaseNotOwnedError
     from agent_notes.core.work_item_model import WorkItemModel
 
     session, rc = _lease_session_or_error(use_json)
@@ -1038,7 +1031,8 @@ def cmd_wi_heartbeat(args: argparse.Namespace) -> int:
             ttl_seconds=args.ttl,
             lease_session=session,
         )
-    except LeaseNotOwnedError as exc:
+    except AgentNotesError as exc:
+        # LEASE_NOT_OWNED, or a session lookup failure (WI-090).
         return _emit_lease_error(exc, use_json)
     except ValueError as exc:
         return emit_error(
@@ -1049,7 +1043,7 @@ def cmd_wi_heartbeat(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        print(json.dumps(_with_warnings({"lease": lease}, session), indent=2, default=str))
+        print(json.dumps({"lease": lease}, indent=2, default=str))
     else:
         print(
             f"Heartbeat: **{args.identifier}** "

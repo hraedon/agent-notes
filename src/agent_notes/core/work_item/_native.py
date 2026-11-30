@@ -743,7 +743,6 @@ def _require_lease_owner(
             "caller_actor_id": actor_id,
             "caller_session_key": caller.session_key,
             "caller_session_source": caller.source,
-            "caller_session_warnings": list(caller.warnings),
         },
     )
 
@@ -757,12 +756,14 @@ def claim_work_item(
     """Claim the item; the lease belongs to ``lease_session`` (WI-090).
 
     ``lease_session`` defaults to :func:`_lease.resolve_lease_session`; the CLI
-    resolves it itself so it can report the resolution's warnings.
+    resolves it itself so it can report the recorded key.
     """
     stamped_actor = core_actor.write_actor().actor_id
-    # Session identity first: no lookup runs while the item is locked.
+    # Session identity first: no lookup runs while the item is locked, and an
+    # unresolvable bare AGENT_NOTES_SESSION fails before anything is written.
     if lease_session is None:
         lease_session = _lease.resolve_lease_session()
+    lease_session = lease_session.for_claim()
     with _conn() as conn:
         workspace_id = _common.resolve_workspace_for_project(conn, project_id)
         # Provenance only (it may match by cwd); resolved before any row lock.
@@ -892,13 +893,14 @@ def release_work_item(
         # locks and before the seal, so a refusal writes nothing. With no
         # lease there is nothing to take from anyone.
         lease = _lock_lease(conn, entity_id)
+        caller = lease_session.for_lease(lease)
         if lease is not None:
             _require_lease_owner(
                 lease,
                 identifier=identifier,
                 action="release",
                 actor_id=stamped_actor,
-                caller=lease_session,
+                caller=caller,
             )
 
         _seal.seal(conn, locked, stamped_actor)
@@ -1008,7 +1010,7 @@ def heartbeat_work_item(
             identifier=identifier,
             action="heartbeat",
             actor_id=stamped_actor,
-            caller=lease_session,
+            caller=lease_session.for_lease(lease),
         )
 
         cur.execute(

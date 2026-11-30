@@ -15,10 +15,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `work_item_leases.session_key`, and heartbeat and release need that session
   and the claiming actor. The session comes only from `AGENT_NOTES_SESSION`
   (inherited by child processes) or the harness's own session variable, never
-  from the working directory; harness variables that disagree leave it
-  unidentified and add a `warnings` entry to the `claim --json` result. A
+  from the working directory. Harness variables that disagree (and no
+  `AGENT_NOTES_SESSION`) fail claim, heartbeat and release with
+  `AMBIGUOUS_SESSION`, naming the variables. `claim --json` reports the
+  recorded key as `lease_session_key`; a bare `AGENT_NOTES_SESSION` ID keeps
+  working for heartbeat and release after its presence row is pruned. A
   lease with no session (written before this change, or claimed with no
-  session identity) is held by its actor. An expired lease keeps its owner
+  session identity at all) is held by its actor. An expired lease keeps its owner
   until a claim takes it over. A refusal writes nothing and returns the new
   `LEASE_NOT_OWNED` error code (exit 4), with the holder and the caller in
   `detail`; a session that can't be looked up fails with `SESSION_NOT_FOUND`

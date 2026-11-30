@@ -8,7 +8,8 @@ worker's lease and let the item run twice. The contract now is:
   session (and the actor that claimed it);
 - the owner session comes only from an identity the invocation supplies:
   ``AGENT_NOTES_SESSION``, or one harness session variable. Never from a cwd
-  match, and never from harness variables that disagree (that warns);
+  match; harness variables that disagree are ``AMBIGUOUS_SESSION``, and a
+  pruned bare ID still matches the lease it holds;
 - a lease with no session (written before migration 862, or claimed with no
   explicit session identity) falls back to the claiming actor;
 - a refusal mutates nothing: no op, event, change_log row or lease change,
@@ -222,7 +223,6 @@ def test_refusal_names_the_owner(monkeypatch, project):
     assert detail["caller_actor_id"] == OWNER
     assert detail["caller_session_key"] == S2
     assert detail["caller_session_source"] == "explicit"
-    assert detail["caller_session_warnings"] == []
     # Library callers that catch ValueError for lease refusals still do.
     assert isinstance(exc.value, ValueError)
 
@@ -493,39 +493,158 @@ def test_two_variables_for_one_codex_session_agree(monkeypatch, project):
     assert session == _lease_mod.LeaseSession("testvm/codex/thread-1", "harness")
 
 
-def test_conflicting_harness_variables_leave_the_lease_actor_owned(monkeypatch, project, capsys):
+def _conflicting_variables(monkeypatch) -> None:
     """A Codex shell launched from a Claude session inherits both variables."""
-    _file(project.id, "WI090-CONFLICT")
-    _as(monkeypatch, OWNER, None)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "claude-parent")
     monkeypatch.setenv("CODEX_THREAD_ID", "codex-child")
 
-    session = _lease_mod.resolve_lease_session()
-    assert session.session_key is None
-    assert session.source == "conflict"
-    assert "CLAUDE_CODE_SESSION_ID" in session.warnings[0]
-    assert "CODEX_THREAD_ID" in session.warnings[0]
+
+def test_conflicting_harness_variables_are_ambiguous(monkeypatch, project):
+    _conflicting_variables(monkeypatch)
+    with pytest.raises(AgentNotesError) as exc:
+        _lease_mod.resolve_lease_session()
+    assert exc.value.code == ErrorCode.AMBIGUOUS_SESSION
+    assert "CLAUDE_CODE_SESSION_ID" in exc.value.message
+    assert "CODEX_THREAD_ID" in exc.value.message
+    assert "AGENT_NOTES_SESSION" in exc.value.message
+    assert "full" in exc.value.message
+    assert exc.value.detail["variables"] == ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"]
+
+
+def test_conflicting_harness_variables_fail_claim_without_writing(monkeypatch, project, capsys):
+    wi = _file(project.id, "WI090-CONFLICT")
+    before = _snapshot(wi["entity_id"], "WI090-CONFLICT")
+    _as(monkeypatch, OWNER, None)
+    _conflicting_variables(monkeypatch)
+
+    with pytest.raises(AgentNotesError) as exc:
+        WorkItemModel.claim_work_item(project.id, "WI090-CONFLICT", 600)
+    assert exc.value.code == ErrorCode.AMBIGUOUS_SESSION
 
     capsys.readouterr()
     rc = work_items.cmd_wi_claim(_ns("WI090-CONFLICT", ttl=600))
-    assert rc == common.EXIT_SUCCESS
+    assert rc == common.EXIT_CONFLICT
+    envelope = json.loads(capsys.readouterr().out)
+    assert envelope["error"]["code"] == "AMBIGUOUS_SESSION"
+    assert "CODEX_THREAD_ID" in envelope["error"]["message"]
+    assert _snapshot(wi["entity_id"], "WI090-CONFLICT") == before
+
+
+@pytest.mark.parametrize("owner_session", [S1, None])
+def test_conflicting_harness_variables_fail_heartbeat_and_release(
+    monkeypatch, project, capsys, owner_session
+):
+    """Session-owned or actor-owned, the lease is left alone, not downgraded."""
+    identifier = f"WI090-CONFLICT-{owner_session is None}"
+    wi = _claimed(monkeypatch, project.id, identifier, OWNER, owner_session)
+    before = _snapshot(wi["entity_id"], identifier)
+    _as(monkeypatch, OWNER, None)
+    _conflicting_variables(monkeypatch)
+
+    for call in (
+        lambda: WorkItemModel.heartbeat_work_item(project.id, identifier, 900),
+        lambda: WorkItemModel.release_work_item(project.id, identifier),
+    ):
+        with pytest.raises(AgentNotesError) as exc:
+            call()
+        assert exc.value.code == ErrorCode.AMBIGUOUS_SESSION
+    for command, extra in (
+        (work_items.cmd_wi_heartbeat, {"ttl": 900}),
+        (work_items.cmd_wi_release, {}),
+    ):
+        capsys.readouterr()
+        assert command(_ns(identifier, **extra)) == common.EXIT_CONFLICT
+        assert json.loads(capsys.readouterr().out)["error"]["code"] == "AMBIGUOUS_SESSION"
+    assert _snapshot(wi["entity_id"], identifier) == before
+
+
+def test_no_session_identity_keeps_the_actor_fallback(monkeypatch, project, capsys):
+    _file(project.id, "WI090-NOSESSION")
+    _as(monkeypatch, OWNER, None)
+    capsys.readouterr()
+    assert work_items.cmd_wi_claim(_ns("WI090-NOSESSION", ttl=600)) == common.EXIT_SUCCESS
     out = json.loads(capsys.readouterr().out)
-    assert out["warnings"] == list(session.warnings)
+    assert out["lease_session_key"] is None
     assert _lease(out["work_item"]["entity_id"])["session_key"] is None
 
 
 def test_agent_notes_session_overrides_harness_variables(monkeypatch, project, capsys):
     _file(project.id, "WI090-OVERRIDE")
     _as(monkeypatch, OWNER, S1)
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "claude-parent")
-    monkeypatch.setenv("CODEX_THREAD_ID", "codex-child")
+    _conflicting_variables(monkeypatch)
 
     capsys.readouterr()
     rc = work_items.cmd_wi_claim(_ns("WI090-OVERRIDE", ttl=600))
     assert rc == common.EXIT_SUCCESS
     out = json.loads(capsys.readouterr().out)
-    assert "warnings" not in out
+    assert out["lease_session_key"] == S1
     assert _lease(out["work_item"]["entity_id"])["session_key"] == S1
+    WorkItemModel.heartbeat_work_item(project.id, "WI090-OVERRIDE", 900)
+    WorkItemModel.release_work_item(project.id, "WI090-OVERRIDE")
+
+
+def _drop_presence(session_key: str) -> None:
+    """What ``msg prune`` does to a session row after a day."""
+    with _conn() as conn:
+        conn.execute("DELETE FROM agent_sessions WHERE session_key = %s", (session_key,))
+        conn.commit()
+
+
+def test_bare_session_id_survives_presence_pruning(monkeypatch, project, tmp_path, capsys):
+    key = _register(project, "bare-pruned", tmp_path)
+    wi = _file(project.id, "WI090-PRUNED")
+    _as(monkeypatch, OWNER, "bare-pruned")
+
+    capsys.readouterr()
+    assert work_items.cmd_wi_claim(_ns("WI090-PRUNED", ttl=600)) == common.EXIT_SUCCESS
+    # The claim reports the full key, so the caller can keep it.
+    assert json.loads(capsys.readouterr().out)["lease_session_key"] == key
+    assert _lease(wi["entity_id"])["session_key"] == key
+
+    _drop_presence(key)
+
+    # Another bare ID, or the same one as another actor, is still refused.
+    _as(monkeypatch, OWNER, "bare-other")
+    before = _snapshot(wi["entity_id"], "WI090-PRUNED")
+    with pytest.raises(AgentNotesError) as exc:
+        WorkItemModel.heartbeat_work_item(project.id, "WI090-PRUNED", 900)
+    assert exc.value.code == ErrorCode.SESSION_NOT_FOUND
+    with pytest.raises(AgentNotesError) as exc:
+        WorkItemModel.release_work_item(project.id, "WI090-PRUNED")
+    assert exc.value.code == ErrorCode.SESSION_NOT_FOUND
+    _as(monkeypatch, OTHER, "bare-pruned")
+    _assert_refused(project.id, "WI090-PRUNED", wi["entity_id"])
+    assert _snapshot(wi["entity_id"], "WI090-PRUNED") == before
+
+    # The holder, by its bare ID, still renews and releases its live lease.
+    _as(monkeypatch, OWNER, "bare-pruned")
+    lease = WorkItemModel.heartbeat_work_item(project.id, "WI090-PRUNED", 900)
+    assert lease["session_key"] == key
+    WorkItemModel.release_work_item(project.id, "WI090-PRUNED")
+    assert _lease(wi["entity_id"]) is None
+
+
+def test_pruned_bare_id_still_cannot_claim(monkeypatch, project, tmp_path):
+    key = _register(project, "bare-gone", tmp_path)
+    _drop_presence(key)
+    wi = _file(project.id, "WI090-GONE")
+    before = _snapshot(wi["entity_id"], "WI090-GONE")
+    _as(monkeypatch, OWNER, "bare-gone")
+    with pytest.raises(AgentNotesError) as exc:
+        WorkItemModel.claim_work_item(project.id, "WI090-GONE", 600)
+    assert exc.value.code == ErrorCode.SESSION_NOT_FOUND
+    assert _snapshot(wi["entity_id"], "WI090-GONE") == before
+
+
+def test_pruned_bare_id_matches_only_this_vm(monkeypatch, project):
+    """A held key on another VM with the same session ID isn't this caller's."""
+    wi = _claimed(monkeypatch, project.id, "WI090-OTHERVM", OWNER, "othervm/claude/shared-id")
+    _as(monkeypatch, OWNER, "shared-id")
+    before = _snapshot(wi["entity_id"], "WI090-OTHERVM")
+    with pytest.raises(AgentNotesError) as exc:
+        WorkItemModel.heartbeat_work_item(project.id, "WI090-OTHERVM", 900)
+    assert exc.value.code == ErrorCode.SESSION_NOT_FOUND
+    assert _snapshot(wi["entity_id"], "WI090-OTHERVM") == before
 
 
 def test_bare_agent_notes_session_is_looked_up(monkeypatch, project, tmp_path):
