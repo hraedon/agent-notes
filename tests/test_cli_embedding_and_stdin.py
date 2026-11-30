@@ -72,9 +72,17 @@ def test_work_item_write_envelopes_omit_embedding(capsys) -> None:
         # 1. file
         rc = work_items.cmd_wi_file(
             argparse.Namespace(
-                workspace=None, project=None, path=None, json=True,
-                title="T", body="B", identifier=None, type="task",
-                status="open", severity="medium", external_refs=None,
+                workspace=None,
+                project=None,
+                path=None,
+                json=True,
+                title="T",
+                body="B",
+                identifier=None,
+                type="task",
+                status="open",
+                severity="medium",
+                external_refs=None,
                 diagnostic_keys=None,
             )
         )
@@ -86,9 +94,18 @@ def test_work_item_write_envelopes_omit_embedding(capsys) -> None:
         # 2. update
         rc = work_items.cmd_wi_update(
             argparse.Namespace(
-                workspace=None, project=None, path=None, json=True,
-                identifier="WI-042", title=None, body=None, append_body=None,
-                type=None, status="in_progress", severity=None, force=False,
+                workspace=None,
+                project=None,
+                path=None,
+                json=True,
+                identifier="WI-042",
+                title=None,
+                body=None,
+                append_body=None,
+                type=None,
+                status="in_progress",
+                severity=None,
+                force=False,
             )
         )
         assert rc == 0
@@ -99,8 +116,12 @@ def test_work_item_write_envelopes_omit_embedding(capsys) -> None:
         # 3. close
         rc = work_items.cmd_wi_close(
             argparse.Namespace(
-                workspace=None, project=None, path=None, json=True,
-                identifier="WI-042", force=False,
+                workspace=None,
+                project=None,
+                path=None,
+                json=True,
+                identifier="WI-042",
+                force=False,
             )
         )
         assert rc == 0
@@ -110,8 +131,12 @@ def test_work_item_write_envelopes_omit_embedding(capsys) -> None:
         # 4. attest-gate
         rc = work_items.cmd_wi_attest_gate(
             argparse.Namespace(
-                workspace=None, project=None, path=None, json=True,
-                identifier="WI-042", reason="verified",
+                workspace=None,
+                project=None,
+                path=None,
+                json=True,
+                identifier="WI-042",
+                reason="verified",
             )
         )
         assert rc == 0
@@ -127,9 +152,14 @@ def test_work_item_write_envelopes_omit_embedding(capsys) -> None:
         ):
             rc = fn(
                 argparse.Namespace(
-                    workspace=None, project=None, path=None, json=True,
-                    identifier="WI-042", note="reviewed",
-                    same_lineage_acknowledged=None, attempt=None,
+                    workspace=None,
+                    project=None,
+                    path=None,
+                    json=True,
+                    identifier="WI-042",
+                    note="reviewed",
+                    same_lineage_acknowledged=None,
+                    attempt=None,
                 )
             )
             assert rc == 0
@@ -140,8 +170,12 @@ def test_work_item_write_envelopes_omit_embedding(capsys) -> None:
         # 9. claim
         rc = work_items.cmd_wi_claim(
             argparse.Namespace(
-                workspace=None, project=None, path=None, json=True,
-                identifier="WI-042", ttl=300,
+                workspace=None,
+                project=None,
+                path=None,
+                json=True,
+                identifier="WI-042",
+                ttl=300,
             )
         )
         assert rc == 0
@@ -151,7 +185,10 @@ def test_work_item_write_envelopes_omit_embedding(capsys) -> None:
         # 10. release
         rc = work_items.cmd_wi_release(
             argparse.Namespace(
-                workspace=None, project=None, path=None, json=True,
+                workspace=None,
+                project=None,
+                path=None,
+                json=True,
                 identifier="WI-042",
             )
         )
@@ -162,8 +199,12 @@ def test_work_item_write_envelopes_omit_embedding(capsys) -> None:
         # 11. heartbeat (returns lease envelope, no embedding field)
         rc = work_items.cmd_wi_heartbeat(
             argparse.Namespace(
-                workspace=None, project=None, path=None, json=True,
-                identifier="WI-042", ttl=300,
+                workspace=None,
+                project=None,
+                path=None,
+                json=True,
+                identifier="WI-042",
+                ttl=300,
             )
         )
         assert rc == 0
@@ -188,7 +229,10 @@ def test_diagnose_sanitizes_embedding_without_mutating_ops(capsys) -> None:
     ):
         rc = work_items.cmd_wi_diagnose(
             argparse.Namespace(
-                workspace=None, project=None, path=None, json=True,
+                workspace=None,
+                project=None,
+                path=None,
+                json=True,
                 identifier="WI-042",
             )
         )
@@ -211,14 +255,18 @@ def test_broken_pipe_propagates_cleanly() -> None:
         with pytest.raises(BrokenPipeError):
             work_items.cmd_wi_claim(
                 argparse.Namespace(
-                    workspace=None, project=None, path=None, json=True,
-                    identifier="WI-042", ttl=300,
+                    workspace=None,
+                    project=None,
+                    path=None,
+                    json=True,
+                    identifier="WI-042",
+                    ttl=300,
                 )
             )
 
 
 def test_stdin_body_multiline_unicode_and_quotes(monkeypatch) -> None:
-    sample = 'Line 1: "quoted" & \'single\'\nLine 2: café — arrow → ok\nLine 3: end'
+    sample = "Line 1: \"quoted\" & 'single'\nLine 2: café — arrow → ok\nLine 3: end"
     fake_model = MagicMock()
     fake_model.file_work_item.return_value = _fake_wi()
     fake_model.get_work_item.return_value = _fake_wi()
@@ -235,9 +283,17 @@ def test_stdin_body_multiline_unicode_and_quotes(monkeypatch) -> None:
         monkeypatch.setattr("sys.stdin", io.StringIO(sample))
         rc = work_items.cmd_wi_file(
             argparse.Namespace(
-                workspace=None, project=None, path=None, json=False,
-                title="Multi", body="-", identifier=None, type="task",
-                status="open", severity="medium", external_refs=None,
+                workspace=None,
+                project=None,
+                path=None,
+                json=False,
+                title="Multi",
+                body="-",
+                identifier=None,
+                type="task",
+                status="open",
+                severity="medium",
+                external_refs=None,
                 diagnostic_keys=None,
             )
         )
@@ -248,9 +304,18 @@ def test_stdin_body_multiline_unicode_and_quotes(monkeypatch) -> None:
         monkeypatch.setattr("sys.stdin", io.StringIO(sample))
         rc = work_items.cmd_wi_update(
             argparse.Namespace(
-                workspace=None, project=None, path=None, json=False,
-                identifier="WI-042", title=None, body=None, append_body="-",
-                type=None, status=None, severity=None, force=False,
+                workspace=None,
+                project=None,
+                path=None,
+                json=False,
+                identifier="WI-042",
+                title=None,
+                body=None,
+                append_body="-",
+                type=None,
+                status=None,
+                severity=None,
+                force=False,
             )
         )
         assert rc == 0
@@ -260,9 +325,17 @@ def test_stdin_body_multiline_unicode_and_quotes(monkeypatch) -> None:
         monkeypatch.setattr("sys.stdin", io.StringIO(sample))
         rc = breadcrumbs.cmd_bc_file(
             argparse.Namespace(
-                workspace=None, project=None, path=None, json=False,
-                title="Multi BC", body="-", identifier=None, type="todo",
-                status="open", severity="medium", external_refs=None,
+                workspace=None,
+                project=None,
+                path=None,
+                json=False,
+                title="Multi BC",
+                body="-",
+                identifier=None,
+                type="todo",
+                status="open",
+                severity="medium",
+                external_refs=None,
                 diagnostic_keys=None,
             )
         )
@@ -273,9 +346,18 @@ def test_stdin_body_multiline_unicode_and_quotes(monkeypatch) -> None:
         monkeypatch.setattr("sys.stdin", io.StringIO(sample))
         rc = breadcrumbs.cmd_bc_update(
             argparse.Namespace(
-                workspace=None, project=None, path=None, json=False,
-                identifier="WI-042", title=None, body=None, append_body="-",
-                type=None, status=None, severity=None, force=False,
+                workspace=None,
+                project=None,
+                path=None,
+                json=False,
+                identifier="WI-042",
+                title=None,
+                body=None,
+                append_body="-",
+                type=None,
+                status=None,
+                severity=None,
+                force=False,
             )
         )
         assert rc == 0
@@ -296,10 +378,73 @@ def test_memory_update_stdin_body(monkeypatch) -> None:
     ):
         rc = memory.cmd_mem_update(
             argparse.Namespace(
-                workspace=None, project=None, path=None, json=False,
-                name="m1", body="-", attributes=None,
+                workspace=None,
+                project=None,
+                path=None,
+                json=False,
+                name="m1",
+                body="-",
+                attributes=None,
             )
         )
     assert rc == 0
     assert fake_update.call_args.kwargs["body"] == sample
     assert fake_warn.call_args.args[1] == sample
+
+
+# --- stdin bytes (real pipe, not a StringIO) --------------------------------
+#
+# The StringIO tests above never decode bytes. A real pipe on Windows is
+# decoded with the ANSI code page, so these run a subprocess and force that
+# code page with PYTHONIOENCODING, which reproduces it on any OS.
+
+_READ_BODY_SCRIPT = (
+    "import sys\n"
+    "from agent_notes.cli.common import read_body_arg\n"
+    "text = read_body_arg('-', use_json='--json' in sys.argv)\n"
+    "sys.stdout.buffer.write(text.encode('utf-8', 'surrogateescape'))\n"
+)
+
+
+def _pipe_body(data: bytes, *extra: str):
+    import os
+    import subprocess
+    import sys
+
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    env["PYTHONIOENCODING"] = "cp1252"
+    env["PYTHONUTF8"] = "0"
+    return subprocess.run(
+        [sys.executable, "-c", _READ_BODY_SCRIPT, *extra],
+        input=data,
+        capture_output=True,
+        env=env,
+        timeout=60,
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "café — arrow → ok",
+        "ŁÓDŹ: bytes 0x81/0x8D/0x8F/0x90/0x9D are undefined in cp1252",
+        "日本語 and 🚀\nsecond line",
+    ],
+)
+def test_stdin_body_decodes_utf8_bytes_regardless_of_console_code_page(text) -> None:
+    proc = _pipe_body(text.encode("utf-8"))
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+    assert proc.stdout.decode("utf-8") == text
+
+
+def test_stdin_body_drops_a_utf8_bom() -> None:
+    proc = _pipe_body(b"\xef\xbb\xbfhello \xe2\x86\x92")
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+    assert proc.stdout.decode("utf-8") == "hello →"
+
+
+def test_stdin_body_that_is_not_utf8_fails_with_an_envelope() -> None:
+    proc = _pipe_body(b"caf\xe9\n", "--json")  # cp1252/latin-1 bytes, not UTF-8
+    assert proc.returncode != 0
+    envelope = json.loads(proc.stdout.decode("utf-8"))
+    assert envelope["error"]["code"] == "VALIDATION_FAILED"

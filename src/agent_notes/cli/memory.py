@@ -81,7 +81,7 @@ def _candidate_line(c: dict) -> str:
 def cmd_mem_add(args: argparse.Namespace) -> int:
     use_json = getattr(args, "json", False)
     if args.body is not None:
-        args.body = read_body_arg(args.body)
+        args.body = read_body_arg(args.body, use_json=use_json)
     if not args.body or not args.body.strip():
         return emit_error(
             "VALIDATION_FAILED",
@@ -731,7 +731,7 @@ def cmd_mem_update(args: argparse.Namespace) -> int:
             exit_code=EXIT_CONFLICT,
         )
 
-    body = read_body_arg(args.body) if args.body is not None else None
+    body = read_body_arg(args.body, use_json=use_json) if args.body is not None else None
     attributes = json.loads(args.attributes) if args.attributes else None
     try:
         if target.proj_id is None:

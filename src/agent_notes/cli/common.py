@@ -457,9 +457,33 @@ def report_resolution_failure(
     )
 
 
-def read_body_arg(body: str) -> str:
-    """Read UTF-8 body text from stdin when *body* is ``'-'``; otherwise return *body*."""
-    return sys.stdin.read() if body == "-" else body
+def read_body_arg(body: str, *, use_json: bool = False) -> str:
+    """Read UTF-8 body text from stdin when *body* is ``'-'``; otherwise return *body*.
+
+    Decodes the raw bytes as UTF-8 rather than trusting ``sys.stdin``'s text
+    layer: on Windows a piped stdin is decoded with the ANSI code page
+    (cp1252), which garbles every non-ASCII body and turns some bytes into
+    lone surrogates that Postgres then refuses. A leading BOM (PowerShell
+    can emit one) is dropped. Bytes that aren't UTF-8 fail with
+    ``VALIDATION_FAILED`` before anything is written.
+    """
+    if body != "-":
+        return body
+    buffer = getattr(sys.stdin, "buffer", None)
+    if buffer is None:  # already-decoded text stream (tests, embedding callers)
+        return sys.stdin.read()
+    raw = buffer.read()
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        code = emit_error(
+            "VALIDATION_FAILED",
+            "stdin body is not valid UTF-8; re-encode it as UTF-8 "
+            "(in Windows PowerShell 5.1: $OutputEncoding = [Text.UTF8Encoding]::new($false))",
+            use_json=use_json,
+            detail=str(exc),
+        )
+        raise SystemExit(code) from exc
 
 
 def strip_work_item_embedding(row: dict[str, Any]) -> dict[str, Any]:

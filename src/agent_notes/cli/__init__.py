@@ -363,6 +363,9 @@ def _cmd_contract() -> int:
 
 
 def main() -> int:
+    from agent_notes._stdio import use_utf8_stdio
+
+    use_utf8_stdio()
     parser = argparse.ArgumentParser(
         prog="agent-notes",
         description="agent-notes CLI — sync interface to breadcrumbs, memories, and search",
