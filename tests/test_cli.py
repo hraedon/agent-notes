@@ -946,6 +946,64 @@ def test_breadcrumb_find_scopes(default_project):
     assert {"BC-SCOPE-PROJ", "BC-SCOPE-OTHER"}.issubset(ids)
 
 
+@pytest.mark.parametrize(
+    "noun,key,ident",
+    [("work-item", "work_items", "WI-7102"), ("breadcrumb", "breadcrumbs", "WI-7103")],
+)
+def test_exact_id_lookup_outside_project_scope_returns_every_project(
+    default_project, noun, key, ident
+):
+    """WI-102: an identifier is unique per project, so workspace/global scope
+    must return each project's item, not an arbitrary one of them."""
+    from agent_notes.core import db as _db
+    from agent_notes.core.work_item_model import WorkItemModel
+
+    ws = _db.get_or_create_workspace("default", "Default Workspace")
+    other_proj = _db.get_or_create_project(
+        ws.id, slug="other", name="other", repo_root=os.path.abspath("/projects/other")
+    )
+    for proj, title in ((default_project, "In sf2"), (other_proj, "In other")):
+        WorkItemModel.file_work_item(
+            proj.id,
+            identifier=ident,
+            title=title,
+            kind="task",
+            status="open",
+            embedding=[0.0] * 768,
+        )
+
+    for scope_args in (("--scope", "workspace", "--workspace", "default"), ("--scope", "global")):
+        r = _run(noun, "find", "--text", ident, *scope_args, "--json", check=False)
+        assert r.returncode == 0, r.stderr
+        rows = json.loads(r.stdout)[key]
+        assert {(row["project_slug"], row["identifier"]) for row in rows} == {
+            ("sf2", ident),
+            ("other", ident),
+        }, scope_args
+
+    r = _run(
+        noun, "find", "--text", ident, "--scope", "workspace", "--workspace", "default", check=False
+    )
+    assert r.returncode == 0, r.stderr
+    assert f"sf2/{ident}" in r.stdout and f"other/{ident}" in r.stdout
+
+    # project scope still returns the single local item
+    r = _run(
+        noun,
+        "find",
+        "--text",
+        ident,
+        "--workspace",
+        "default",
+        "--project",
+        "sf2",
+        "--json",
+        check=False,
+    )
+    assert r.returncode == 0, r.stderr
+    assert [row["title"] for row in json.loads(r.stdout)[key]] == ["In sf2"]
+
+
 def test_workspace_list(default_project):
     r = _run("workspace", "list", "--json", check=False)
     assert r.returncode == 0, r.stderr
@@ -1422,3 +1480,57 @@ def test_outbox_is_no_longer_a_command(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         cli_mod.main()
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("noun", ["work-item", "breadcrumb"])
+def test_custom_id_lookup_names_the_workspace_in_global_scope(default_project, noun):
+    """WI-102 review: a custom identifier is looked up exactly (no embedding),
+    and global labels carry the workspace, since two workspaces can each have
+    a project with the same slug."""
+    from agent_notes.core import db as _db
+    from agent_notes.core.work_item_model import WorkItemModel
+
+    ident = f"RETRY-{noun.upper()}"
+    lab = _db.get_or_create_workspace("lab", "Lab Workspace")
+    lab_sf2 = _db.get_or_create_project(
+        lab.id, slug="sf2", name="sf2", repo_root=os.path.abspath("/projects/lab-sf2")
+    )
+    # Vocabularies are per workspace and only `default` is seeded; copy them.
+    with _db.get_pool().connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO vocabularies
+                (workspace_id, kind_namespace, name, is_terminal, is_open, sort_order)
+            SELECT %s, kind_namespace, name, is_terminal, is_open, sort_order
+            FROM vocabularies WHERE workspace_id = %s
+            ON CONFLICT DO NOTHING
+            """,
+            (lab.id, default_project.workspace_id),
+        )
+    for proj in (default_project, lab_sf2):
+        WorkItemModel.file_work_item(
+            proj.id,
+            identifier=ident,
+            title=f"Custom ID {noun}",
+            kind="task",
+            status="open",
+            embedding=[0.0] * 768,
+        )
+
+    r = _run(noun, "find", "--text", ident, "--scope", "global", check=False)
+    assert r.returncode == 0, r.stderr
+    assert f"default/sf2/{ident}" in r.stdout
+    assert f"lab/sf2/{ident}" in r.stdout
+
+
+def test_plain_word_matching_an_identifier_stays_a_text_search(default_project):
+    """WI-102 review: an item whose identifier is a plain word must not hide
+    text matches, so only identifier-shaped queries take the exact path."""
+    from agent_notes.cli.common import looks_like_identifier
+
+    assert looks_like_identifier("WI-102")
+    assert looks_like_identifier("BC-025")
+    assert looks_like_identifier("WI-RETRY")
+    assert looks_like_identifier("42")
+    assert not looks_like_identifier("retry")
+    assert not looks_like_identifier("add retry")

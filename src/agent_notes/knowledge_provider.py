@@ -432,7 +432,6 @@ class AgentNotesKnowledgeProvider:
             raw = knowledge_index_health(workspace_id, project_id)
             total = int(raw.get("total") or 0)
             indexed = int(raw.get("vector_indexed") or 0)
-            pending = int(raw.get("pending_sync") or 0)
             signed = int(raw.get("signed") or 0)
             missing = max(total - indexed, 0)
             semantic_state = KnowledgeState.CURRENT if missing == 0 else KnowledgeState.PARTIAL
@@ -440,16 +439,15 @@ class AgentNotesKnowledgeProvider:
             findings: list[str] = []
             if missing:
                 findings.append(f"{missing} exact record(s) are not vector indexed")
-            if pending:
-                findings.append(f"{pending} record(s) await authority synchronization")
-                state = (
-                    KnowledgeState.STALE if pending == total and total else KnowledgeState.PARTIAL
-                )
             posture = IndexPosture(
                 exact_records=total,
                 vector_indexed=indexed,
                 vector_missing=missing,
-                pending_sync=pending,
+                # v1 is unchanged by Plan 026 Phase 4. "Signed" notes are the
+                # ones with a regista id in regista_provenance. Nothing has
+                # been pending since the outbox went (Plan 026 D1), and
+                # migration 871 refused to run unless pending_sync was 0.
+                pending_sync=0,
                 signed_records=signed,
                 native_records=max(total - signed, 0),
                 latest_update=_iso(raw.get("latest_update")),
@@ -551,18 +549,15 @@ def _item_from_row(
     preview_value = row.get("body_preview")
     if preview_value is None and body_value is not None:
         preview_value = str(body_value)[:240]
-    entity_ref_value = row.get("regista_note_id")
+    # The regista note id, from regista_provenance (migration 870). Before
+    # Plan 026 Phase 4 it came from memories.regista_note_id; the v1 output is
+    # the same. The local row names a signed regista entity, but this read did
+    # not replay/verify that entity's event chain, so do not turn its presence
+    # into a proof claim. Nothing is pending since Plan 026 D1, so the old
+    # pending -> stale branch is gone.
+    entity_ref_value = row.get("regista_id")
     entity_ref = str(entity_ref_value) if entity_ref_value is not None else None
-    pending = bool(row.get("pending_sync", False))
-    if pending:
-        authority_state = KnowledgeState.STALE
-    elif entity_ref is not None:
-        # The local row identifies a signed regista entity, but this read did
-        # not replay/verify that entity's event chain. Do not turn projection
-        # presence into a proof claim.
-        authority_state = KnowledgeState.UNKNOWN
-    else:
-        authority_state = KnowledgeState.CURRENT
+    authority_state = KnowledgeState.UNKNOWN if entity_ref is not None else KnowledgeState.CURRENT
     return KnowledgeItem(
         name=name,
         workspace=workspace,

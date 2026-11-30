@@ -24,17 +24,22 @@ are sanitized; connection strings and exception text are not returned.
 ## Exact knowledge and search
 
 Browse and detail return exact note text from the current agent-notes read
-model. Native/offline notes name `agent-notes-native` as their authority. A row
-that references a signed regista note names regista as its authority, but the
-foundation deliberately reports its authority state as `unknown`: reading the
-local projection does not replay or verify the signed event chain. Pending
-outbox synchronization is `stale`; mixed results are `partial`.
+model. Native notes name `agent-notes-native` as their authority. A note that
+was written as a signed regista note names regista as its authority, with its
+regista id as `entity_ref`, but the provider deliberately reports its
+authority state as `unknown`: reading agent-notes does not replay or verify
+the signed event chain. Mixed results are `partial`. Dossier must render the
+returned state and must not substitute its own proof inference.
 
-This is an honest intermediate boundary, not the final signed-read proof. A
-future `RegistaKnowledgeRepository` must read and verify the canonical note
-events behind this provider before dossier may present those records as verified
-signed knowledge. Dossier must render the returned state and must not substitute
-its own proof inference.
+**Plan 026 Phase 4 (2026-11-30) keeps v1 output unchanged.** The regista ids
+used to come from `memories.regista_note_id`; they now come from
+`regista_provenance` (migration 870), and migration 871 drops the column. Item
+`entity_ref`, `authority` and `authority_state`, and the index posture's
+`signed_records` and `native_records`, are the same before and after.
+`pending_sync` is always 0 and no item is `stale` for pending synchronization:
+the outbox that set it was deleted in Plan 026 D1, and 871 refuses to run while
+any row is pending. Regista itself is retired, so no signed-read proof will
+replace the `unknown` state.
 
 Two search modes are explicit:
 

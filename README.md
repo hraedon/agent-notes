@@ -9,9 +9,9 @@ Desktop Codex: [install the local plugin and configure the runtime](docs/desktop
 > messages, and wake through Paseo ([Plan 025](plans/025-coordination-after-aos.md)).
 > It lives here because every machine already shares this Postgres database and
 > every harness already runs `agent-notes` hooks. **Native Postgres is the
-> authority for work items.** Regista write-through is retired: it is off by
-> default, unsupported going forward, and regista remains only a library
-> dependency.
+> only authority for work items and memories.** The regista write-through, its
+> mirror columns and the regista library dependency are all gone
+> ([Plan 026](plans/026-retire-the-regista-layer.md)).
 
 Pgvector-backed memory layer for agent harnesses: breadcrumbs (issue tracker), memories (cross-session facts), and reflections (session retrospectives) — shared across Claude Code, opencode, and any harness that can shell to a CLI.
 
@@ -21,7 +21,7 @@ Consolidates and supersedes the standalone `breadcrumb-mcp` and `memory-mcp` pro
 
 - **Plan 004** (MCP→CLI flattening): Phases 9a–9d complete. CLI is the primary sync surface; skills installed across Claude Code and opencode; MCP servers removed.
 - **Plan 007** (lifecycle enforcement spine): Piece 0 (error contract), Piece 1 (`init` + `orient` + Claude Code `SessionStart` hook), and Piece 2 (opencode plugin with `experimental.chat.system.transform` orientation + `experimental.session.compacting` reconciliation) complete. Both harnesses now enforce the lifecycle spine.
-- **Plan 008** (work-log coordination kernel): **P0–P4 complete; Tier A shipped.** The op-CRDT kernel (`op_log`, `work_items` cache, `content_blobs`, verifier), status lattice, merge/reconcile, cross-project derived index (registry, export/ingest, reverse-edge map), cross-project trigger loop, local lease table, and claim/heartbeat/release CLI are all shipped. **Tier A degrade contract is the default safe mode** — `doctor` reports `coordinator-absent / local-lease`; the `breadcrumb → work-item` migration has been executed and verified (cache rebuild from op-log matches). The regista write-through face is retired (Plan 025 D7): off by default and unsupported. The `requeue_expired` daemon timer is also Tier B.
+- **Plan 008** (work-log coordination kernel): **P0–P4 complete; Tier A shipped.** The op-CRDT kernel (`op_log`, `work_items` cache, `content_blobs`, verifier), status lattice, merge/reconcile, cross-project derived index (registry, export/ingest, reverse-edge map), cross-project trigger loop, local lease table, and claim/heartbeat/release CLI are all shipped. **Tier A degrade contract is the default safe mode** — `doctor` reports `coordinator-absent / local-lease`; the `breadcrumb → work-item` migration has been executed and verified (cache rebuild from op-log matches). The regista write-through face was retired in Plan 025 D7 and deleted in Plan 026. The `requeue_expired` daemon timer is also Tier B.
 
 ## Quickstart
 
@@ -32,9 +32,10 @@ uv venv && uv pip install -e ".[test]"
 # Configure
 export AGENT_NOTES_DSN="postgresql://user:pass@host:5432/agent_notes"
 export AGENT_NOTES_ACTOR_ID="agent:operator"
-export REGISTA_PRODUCER_HARNESS="your-harness"
-export REGISTA_PRODUCER_HARNESS_VERSION="your-harness-version"
-
+# The model and harness stamped on each work-item op (the review gate reads
+# them). Harness hooks register the session's model; set these to override.
+export AGENT_NOTES_MODEL="your-model"
+export AGENT_NOTES_HARNESS="your-harness"
 
 # Create schema
 agent-notes-setup
@@ -49,11 +50,25 @@ agent-notes work-item file --title "Found a bug" --type bug --status open
 agent-notes memory add --name "postgres-tuning" --body "..." --type reference
 ```
 
-Regista write-through was retired (Plan 025 D7) and deleted (Plan 026 D1).
-`AGENT_NOTES_REGISTA_WRITES=1` (or `regista.writes_enabled` in
-`~/.config/agent-notes/config.json`) is now an error on every write.
-`install-harness` no longer writes any regista settings and removes the ones
-it wrote earlier. The cutover runbook is `docs/spikes/025-regista-cutover.md`.
+### Identity and integrity
+
+Every work-item write records who made it and with what. The actor is
+`AGENT_NOTES_ACTOR_ID` (falling back to the suite's `REGISTA_PRINCIPAL_ID`), in
+the canonical `kind:subject` form such as `agent:worker` or `human:operator`;
+a missing or malformed actor refuses the write. Each op also carries a
+`producer` block (harness, model, vendor lineage, session), and the review gate
+refuses a `pass` or `accept` from a reviewer whose model lineage matches the
+implementer's. Identity is self-reported: this prevents accidental
+self-approval, it is not authentication. Ops are not signed; the op-log's hash
+chain is the integrity check (`agent-notes verify run`). AGENTS.md
+§"Actor and producer identity" has the details.
+
+Regista is history. Its write-through was retired (Plan 025 D7) and deleted
+(Plan 026 D1). Migration 870 keeps the old regista ids in
+`regista_provenance`, and 871 drops the mirror columns. `AGENT_NOTES_REGISTA_WRITES=1` (or
+`regista.writes_enabled` in `~/.config/agent-notes/config.json`) is an error on
+every write. `install-harness` writes no regista settings. The cutover runbook
+is `docs/spikes/025-regista-cutover.md`.
 
 ### CLI surface
 

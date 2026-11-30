@@ -39,6 +39,9 @@ def _rerun_isolated() -> int:
 def main(argv: list[str] | None = None) -> int:
     if argv is None and _foreign_pythonpath():
         return _rerun_isolated()
+    from agent_notes._stdio import use_utf8_stdio
     from agent_notes.hooks.common import run
+
+    use_utf8_stdio()
 
     return run(argv)

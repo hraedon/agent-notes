@@ -13,10 +13,12 @@ from agent_notes.cli.common import (
     _add_common,
     _print_sub_help,
     emit_error,
+    exact_identifier_rows,
     exception_detail,
     read_body_arg,
     report_resolution_failure,
     sanitize_diagnose_output,
+    scoped_identifier_label,
     strip_work_item_embedding,
 )
 
@@ -55,7 +57,7 @@ def cmd_wi_file(args: argparse.Namespace) -> int:
     from agent_notes.core.embed import embed
     from agent_notes.core.work_item_model import WorkItemModel
 
-    body_text = read_body_arg(args.body) if args.body else ""
+    body_text = read_body_arg(args.body, use_json=use_json) if args.body else ""
     vec = embed(args.title + " " + body_text, task="document").tolist()
     external_refs = json.loads(args.external_refs) if args.external_refs else None
     diagnostic_keys = json.loads(args.diagnostic_keys) if args.diagnostic_keys else None
@@ -113,9 +115,9 @@ def cmd_wi_update(args: argparse.Namespace) -> int:
             exit_code=EXIT_CONFLICT,
         )
     if args.body is not None:
-        fields["body"] = read_body_arg(args.body)
+        fields["body"] = read_body_arg(args.body, use_json=use_json)
     if args.append_body is not None:
-        append_text = read_body_arg(args.append_body)
+        append_text = read_body_arg(args.append_body, use_json=use_json)
         old = WorkItemModel.get_work_item(proj_id, args.identifier)
         if old is None:
             return emit_error(
@@ -259,20 +261,22 @@ def cmd_wi_find(args: argparse.Namespace) -> int:
     semantic_limit: int | None = None
     if args.text:
         text = args.text.strip()
-        if text.isdigit() or (text.startswith("WI-") and text[3:].isdigit()):
+        # WI-102: an identifier-shaped query (WI-102, WI-RETRY) is tried as an
+        # exact identifier first, so it never needs an embedding; a plain word
+        # stays a text search.
+        exact_id_rows = exact_identifier_rows(
+            WorkItemModel, text, proj_id, ws_id, limit=getattr(args, "limit", None)
+        )
+        if exact_id_rows:
+            rows = exact_id_rows
+        elif text.isdigit() or (text.startswith("WI-") and text[3:].isdigit()):
+            # No exact match: a partial ID matches within the recent items.
             rows = WorkItemModel.query_work_items(
                 project_id=proj_id,
                 workspace_id=ws_id,
-                identifier=text,
-                limit=1,
+                limit=min(args.limit or 50, 200),
             )
-            if not rows:
-                rows = WorkItemModel.query_work_items(
-                    project_id=proj_id,
-                    workspace_id=ws_id,
-                    limit=min(args.limit or 50, 200),
-                )
-                rows = [r for r in rows if text.lower() in r["identifier"].lower()]
+            rows = [r for r in rows if text.lower() in r["identifier"].lower()]
         else:
             vec = embed(args.text, task="query").tolist()
             semantic_limit = min(args.limit or 10, 50)
@@ -320,8 +324,12 @@ def cmd_wi_find(args: argparse.Namespace) -> int:
             print("No work items found.")
         else:
             print(f"{len(rows)} work item(s) found:")
+            ws_slugs = {w.id: w.slug for w in list_workspaces()} if scope == "global" else {}
             for r in rows:
-                print(f"- **{r['identifier']}** ({r['kind']} / {r['status']}) — {r['title']}")
+                # Outside project scope the same identifier can name items
+                # in several projects (WI-102), so say which one.
+                label = scoped_identifier_label(r, proj_id, ws_slugs)
+                print(f"- **{label}** ({r['kind']} / {r['status']}) — {r['title']}")
         if semantic_cut_full:
             print(
                 f"(top {semantic_limit} by similarity — exact title matches are always "
@@ -711,7 +719,7 @@ def cmd_wi_request(args: argparse.Namespace) -> int:
             project_id=proj_id,
             target_project_slug=args.target_project,
             title=args.title,
-            body=read_body_arg(args.body) if args.body else "",
+            body=read_body_arg(args.body, use_json=use_json) if args.body else "",
             kind=args.type,
         )
     except ValueError as exc:

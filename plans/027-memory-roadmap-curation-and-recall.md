@@ -652,3 +652,33 @@ payload sizes; why `gitea-orient` printed nothing.
 - **Exit check.** Around 2026-11-30, count how many notices were acted on
   (curation edits in the noticed projects). If they weren't, cut Phase 2
   (§4).
+
+### 2026-11-30: Phase 2 exit check
+
+Measured on the shared DB (Claude Opus 5.5, shodan). The timer is healthy: it
+has run nightly on mvmcc02 since 2026-10-30, and the 2026-11-30 run reported
+every notice unchanged.
+
+- **Volume.** 31 curation notices in a month, to 20 projects. 20 came from
+  the first run; the other 11 replaced notices whose findings changed.
+- **13 of the 20 projects had no writes at all after their first notice**
+  (no `change_log` rows of any kind): acme-adcs-ra, ad-steward,
+  agent-provenance, agent-wake, agentic-onboarding, cert-watch, dossier,
+  gpo-lens, regista, sf2, sluice, substrate and v1. Nobody could act on those
+  notices. Several are retired or renamed (`substrate` is regista's old name,
+  `sluice` is archived), and their counts only grow as findings age
+  (sf2 33 → 58, substrate 20 → 40, v1 21 → 49).
+- **Of the 7 projects with activity, 2 show curation.**
+  - agent-notes: 3 memory deletions, and the notice cleared on 2026-11-09.
+  - modern-moo2: 27 updates and 6 supersedes. Its notices went 1 → 11 → 4
+    items and cleared on 2026-11-23.
+  - agent-capability-broker (42 non-memory writes), adcs-lens, gpo-studio,
+    vitrine and windows-evidence-lab (one memory filed) were active, but no
+    curation edit followed.
+- **Verdict.** The plan's exit condition was "if notices aren't acted on,
+  cut". They were, in 2 of the 7 projects where anyone worked. That doesn't
+  meet the cut condition, but it is weak evidence for Phase 3. The
+  notices in dormant projects are pure noise.
+- **Recommendation (owner's call):** keep Phase 2, but post only to projects
+  with a session or write in the last 30 days, and let a dormant project's
+  notice expire. Don't start Phase 3 (LLM drafting) on this evidence.

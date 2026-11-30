@@ -153,7 +153,7 @@ def cmd_export(args: argparse.Namespace) -> int:
         for p in list_projects(workspace_id=ws.id, kinds=("vm", "global"))
     ]
 
-    json.dump(result, sys.stdout, indent=2, default=str, ensure_ascii=False)
+    json.dump(result, sys.stdout, indent=2, default=str)
     print()  # trailing newline
     return EXIT_SUCCESS
 

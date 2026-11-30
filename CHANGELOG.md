@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`--body -` / `--append-body -` read the body from stdin** on `work-item`
+  and `breadcrumb` `file`/`update`, `work-item request`, and `memory`
+  `add`/`update` (WI-100). The bytes are decoded as UTF-8 whatever the
+  console code page (a BOM is dropped, line endings become LF); a body that
+  isn't UTF-8 fails with `VALIDATION_FAILED` before anything is written.
+- **`confer-plan` skill:** a read-only, multi-lineage plan conferral before
+  high-risk or multi-repo work (WI-100).
+
+### Changed
+
+- **Work-item JSON output omits the generated `embedding` vector** on every
+  write and read path, `work-item diagnose --json` included (WI-100).
+- **CLI JSON on stdout is ASCII-escaped.** `msg`, `checkout`, `contract`,
+  `export` and the common output helper wrote raw non-ASCII, which crashed on
+  a cp1252 pipe or was misread by a consumer decoding with another code page
+  (PowerShell's `ConvertFrom-Json`). Escaped JSON parses the same everywhere.
+- **`suite.env` parsing matches agent-capability-broker's `cred_vault`.** An
+  unquoted value loses a trailing ` # comment` (a `#` with no whitespace
+  before it, as in a URL fragment, is kept); a quoted value ends at its
+  closing quote. Both repos test against the same
+  `tests/fixtures/suite_env_vectors.json` (WI-098).
+
 ### Fixed
 
 - **A work-item lease belongs to the session that claimed it (WI-090).**
@@ -29,6 +53,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and run the new code on **every host before relying on session ownership**:
   a claim by older code that takes over an expired lease keeps the previous
   holder's session on it.
+- **An exact-ID `find` outside project scope returns every match** (WI-102).
+  Identifiers are unique only within a project, but `work-item find` and
+  `breadcrumb find` with `--scope workspace` or `--scope global` asked for one
+  row, so `--text WI-001` silently showed an arbitrary project's WI-001. They
+  now return all of them (up to the query cap of 200), and the text output
+  names where each one lives: `sf2/WI-001` in a workspace, `default/sf2/WI-001`
+  globally. JSON rows already carried `project_slug` and `workspace_id`. An
+  identifier-shaped query (`WI-102`, `BC-025`, a custom `WI-RETRY`) is tried
+  as an exact identifier first, so it needs no embedding; a plain word stays a
+  text search. An explicit `--limit` caps the cross-project lookup, and a
+  note on stderr says when the cap may have dropped matches.
+- **Redirected output is UTF-8 on Windows** (WI-094). A pipe or file got the
+  ANSI code page (cp1252), so `work-item review --help` crashed on its arrows
+  and hook, orient and `work-item get` text reached harnesses with non-cp1252
+  characters mangled. The CLI and `agent-notes-hook` now switch redirected
+  stdout/stderr to UTF-8 at startup. An interactive console and an explicit
+  `PYTHONIOENCODING` (when Python honours it) are left alone. Text captured
+  by Windows PowerShell is decoded with `[Console]::OutputEncoding`; set it
+  to UTF-8 to read non-ASCII text output.
+- **The OpenCode plugin decodes CLI output as a stream.** A per-chunk
+  `toString()` turned a UTF-8 character split across two pipe chunks into
+  replacement characters, after the mailbox message had been claimed.
 - **Repeated work-item ops no longer collide.** An `op_id` was a pure content
   hash and every native op parents the entity, so a second identical
   heartbeat (same actor and TTL), a field set back to an earlier value, a
@@ -128,6 +174,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   hooks that called it were cleared on 2026-10-29, so `outbox` is an unknown
   subcommand again (exit 2). `agent-notes init <repo>` still removes the old
   hook if a copy resurfaces, and `doctor`'s `legacy_outbox` check stays.
+- **The regista mirror columns (Plan 026 Phase 4, migrations `870` and
+  `871`).** Two steps, in this order, after a backup:
+  1. Apply `870_regista_provenance.sql` on its own
+     (`agent-notes-migrate --file <checkout>/schema/870_regista_provenance.sql`;
+     `--all` and `agent-notes-setup` would also apply 871). It is additive:
+     it creates `regista_provenance` (`entity_kind`, `local_id` = `work_items.entity_id`
+     or `memories.id`, `regista_id`, `project_id`, `label`) and copies every
+     non-null `work_items.regista_work_item_id` and `memories.regista_note_id`
+     into it. Code that still reads the columns is unaffected.
+  2. Deploy this release to every host. The seal and the knowledge provider
+     read the regista ids from `regista_provenance` from now on.
+  3. Apply `871_drop_regista_mirror_columns.sql` (`agent-notes-migrate --all`,
+     which re-runs 870 as a no-op and records both). It locks `work_items` and
+     `memories` (ACCESS EXCLUSIVE, 5 s lock timeout), refuses while any row
+     has `pending_sync = true` or `regista_provenance` is missing, tops up the
+     copy, then drops `work_items.regista_work_item_id`,
+     `work_items.pending_sync`, `memories.regista_note_id`,
+     `memories.pending_sync` and their four indexes.
+
+  An older release must not run against the dropped columns: its seal would
+  write a null regista id into append-only ops. JSON output changes once 871
+  is applied: work-item and breadcrumb `--json` output that prints the whole
+  cache row (`get`, `query`/`find`, `file`, `update`, `close`, `review list`
+  and the like) no longer includes `regista_work_item_id` or `pending_sync`.
+  The knowledge provider's `agent-notes.knowledge.v1` output does not change:
+  `entity_ref`, `authority`, `authority_state`, `signed_records` and
+  `native_records` now come from `regista_provenance`, and `pending_sync` is
+  always 0 (nothing has set it since the outbox was deleted).
+- **`install-harness` cleanup of regista settings.** Earlier releases removed
+  the `REGISTA_DSN`, `REGISTA_KEY_PATH`, `REGISTA_REQUIRE_SSL` and
+  `AGENT_NOTES_REGISTA_WRITES` entries (and the `regista.*` config keys) they
+  had written. That one-release cleanup is deleted; a re-install no longer
+  touches them. `AGENT_NOTES_REGISTA_WRITES` still refuses every write
+  (`RETIRED_SETTING`), and `doctor`'s `retired_settings` check still fails on
+  it.
 
 ### Changed
 

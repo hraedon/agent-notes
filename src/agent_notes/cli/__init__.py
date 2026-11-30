@@ -358,11 +358,14 @@ def _cmd_contract() -> int:
             exit_code=EXIT_GENERIC,
         )
 
-    print(json.dumps(manifest, indent=2, ensure_ascii=False))
+    print(json.dumps(manifest, indent=2))
     return EXIT_SUCCESS
 
 
 def main() -> int:
+    from agent_notes._stdio import use_utf8_stdio
+
+    use_utf8_stdio()
     parser = argparse.ArgumentParser(
         prog="agent-notes",
         description="agent-notes CLI — sync interface to breadcrumbs, memories, and search",
