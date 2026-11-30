@@ -39,6 +39,7 @@ from typing import Any
 
 from agent_notes.core.lifecycle import transition_for as _lifecycle_transition_for
 from agent_notes.core.work_item import _cross_project, _native, _queries
+from agent_notes.core.work_item._lease import LeaseSession
 
 
 class WorkItemModel:
@@ -351,18 +352,24 @@ class WorkItemModel:
         project_id: int,
         identifier: str,
         ttl_seconds: int = 300,
+        lease_session: LeaseSession | None = None,
     ) -> dict:
-        """Claim a work item: a ``claim`` op plus the local lease (Plan 010 WI-2)."""
-        return _native.claim_work_item(project_id, identifier, ttl_seconds)
+        """Claim a work item: a ``claim`` op plus the local lease (Plan 010 WI-2).
+
+        The lease belongs to ``lease_session`` (WI-090), resolved from the
+        environment when omitted.
+        """
+        return _native.claim_work_item(project_id, identifier, ttl_seconds, lease_session)
 
     @classmethod
     def release_work_item(
         cls,
         project_id: int,
         identifier: str,
+        lease_session: LeaseSession | None = None,
     ) -> dict:
         """Release a claimed work item: a ``release`` op that drops the lease."""
-        return _native.release_work_item(project_id, identifier)
+        return _native.release_work_item(project_id, identifier, lease_session)
 
     @classmethod
     def heartbeat_work_item(
@@ -370,9 +377,10 @@ class WorkItemModel:
         project_id: int,
         identifier: str,
         ttl_seconds: int = 300,
+        lease_session: LeaseSession | None = None,
     ) -> dict:
         """Heartbeat a claimed work item to extend its local lease (Plan 010 WI-2)."""
-        return _native.heartbeat_work_item(project_id, identifier, ttl_seconds)
+        return _native.heartbeat_work_item(project_id, identifier, ttl_seconds, lease_session)
 
     # ------------------------------------------------------------------
     # Cross-project support (P3)

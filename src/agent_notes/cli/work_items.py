@@ -6,6 +6,7 @@ from typing import Any
 
 from agent_notes.cli.common import (
     EXIT_CONFLICT,
+    EXIT_GENERIC,
     EXIT_NOT_CONFIGURED,
     EXIT_NOT_FOUND,
     EXIT_SUCCESS,
@@ -900,6 +901,35 @@ def cmd_wi_rebuild_cache(args: argparse.Namespace) -> int:
     return EXIT_SUCCESS
 
 
+# Exit codes for the coded lease failures (WI-090); anything else is a conflict.
+_LEASE_EXIT_CODES = {
+    "SESSION_NOT_FOUND": EXIT_NOT_FOUND,
+    "VM_ID_UNRESOLVED": EXIT_NOT_CONFIGURED,
+    "STORE_UNAVAILABLE": EXIT_GENERIC,
+}
+
+
+def _emit_lease_error(exc: AgentNotesError, use_json: bool) -> int:
+    """Render a lease refusal (``LEASE_NOT_OWNED``) or session failure (WI-090)."""
+    return emit_error(
+        exc.code,
+        exc.message,
+        use_json=use_json,
+        detail=exc.detail,
+        exit_code=_LEASE_EXIT_CODES.get(str(exc.code), EXIT_CONFLICT),
+    )
+
+
+def _lease_session_or_error(use_json: bool) -> tuple[Any, int | None]:
+    """Resolve the caller's lease session before any write (WI-090)."""
+    from agent_notes.core.work_item._lease import LeaseSessionError, resolve_lease_session
+
+    try:
+        return resolve_lease_session(), None
+    except LeaseSessionError as exc:
+        return None, _emit_lease_error(exc, use_json)
+
+
 def cmd_wi_claim(args: argparse.Namespace) -> int:
     """Claim a work item (P4)."""
     use_json = getattr(args, "json", False)
@@ -912,12 +942,19 @@ def cmd_wi_claim(args: argparse.Namespace) -> int:
 
     from agent_notes.core.work_item_model import WorkItemModel
 
+    session, rc = _lease_session_or_error(use_json)
+    if rc is not None:
+        return rc
     try:
         wi = WorkItemModel.claim_work_item(
             project_id=proj_id,
             identifier=args.identifier,
             ttl_seconds=args.ttl,
+            lease_session=session,
         )
+    except AgentNotesError as exc:
+        # LEASE_NOT_OWNED, or a session lookup failure (WI-090).
+        return _emit_lease_error(exc, use_json)
     except ValueError as exc:
         return emit_error(
             "VALIDATION_FAILED",
@@ -927,9 +964,17 @@ def cmd_wi_claim(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        print(json.dumps({"work_item": strip_work_item_embedding(wi)}, indent=2, default=str))
+        # The session the lease now belongs to (WI-090), so a caller that
+        # passed a bare AGENT_NOTES_SESSION ID can keep the full key.
+        doc = {
+            "work_item": strip_work_item_embedding(wi),
+            "lease_session_key": session.session_key,
+        }
+        print(json.dumps(doc, indent=2, default=str))
     else:
         print(f"Claimed: **{wi['identifier']}** (expires in {args.ttl}s)")
+        if session.session_key:
+            print(f"Lease session: {session.session_key}")
     return EXIT_SUCCESS
 
 
@@ -945,11 +990,18 @@ def cmd_wi_release(args: argparse.Namespace) -> int:
 
     from agent_notes.core.work_item_model import WorkItemModel
 
+    session, rc = _lease_session_or_error(use_json)
+    if rc is not None:
+        return rc
     try:
         wi = WorkItemModel.release_work_item(
             project_id=proj_id,
             identifier=args.identifier,
+            lease_session=session,
         )
+    except AgentNotesError as exc:
+        # LEASE_NOT_OWNED, or a session lookup failure (WI-090).
+        return _emit_lease_error(exc, use_json)
     except ValueError as exc:
         return emit_error(
             "VALIDATION_FAILED",
@@ -977,12 +1029,19 @@ def cmd_wi_heartbeat(args: argparse.Namespace) -> int:
 
     from agent_notes.core.work_item_model import WorkItemModel
 
+    session, rc = _lease_session_or_error(use_json)
+    if rc is not None:
+        return rc
     try:
         lease = WorkItemModel.heartbeat_work_item(
             project_id=proj_id,
             identifier=args.identifier,
             ttl_seconds=args.ttl,
+            lease_session=session,
         )
+    except AgentNotesError as exc:
+        # LEASE_NOT_OWNED, or a session lookup failure (WI-090).
+        return _emit_lease_error(exc, use_json)
     except ValueError as exc:
         return emit_error(
             "VALIDATION_FAILED",

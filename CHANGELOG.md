@@ -32,6 +32,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A work-item lease belongs to the session that claimed it (WI-090).**
+  `work-item heartbeat` and `release` matched the lease by item alone, so
+  another actor or another session could renew or drop someone else's lease
+  and let the item run twice. `claim` now records the claiming session in
+  `work_item_leases.session_key`, and heartbeat and release need that session
+  and the claiming actor. The session comes only from `AGENT_NOTES_SESSION`
+  (inherited by child processes) or the harness's own session variable, never
+  from the working directory. Harness variables that disagree (and no
+  `AGENT_NOTES_SESSION`) fail claim, heartbeat and release with
+  `AMBIGUOUS_SESSION`, naming the variables. `claim --json` reports the
+  recorded key as `lease_session_key`; a bare `AGENT_NOTES_SESSION` ID keeps
+  working for heartbeat and release after its presence row is pruned. A
+  lease with no session (written before this change, or claimed with no
+  session identity at all) is held by its actor. An expired lease keeps its owner
+  until a claim takes it over. A refusal writes nothing and returns the new
+  `LEASE_NOT_OWNED` error code (exit 4), with the holder and the caller in
+  `detail`; a session that can't be looked up fails with `SESSION_NOT_FOUND`
+  (or `AMBIGUOUS_SESSION`, `VM_ID_UNRESOLVED`) instead. Apply migration `862`,
+  and run the new code on **every host before relying on session ownership**:
+  a claim by older code that takes over an expired lease keeps the previous
+  holder's session on it.
 - **An exact-ID `find` outside project scope returns every match** (WI-102).
   Identifiers are unique only within a project, but `work-item find` and
   `breadcrumb find` with `--scope workspace` or `--scope global` asked for one

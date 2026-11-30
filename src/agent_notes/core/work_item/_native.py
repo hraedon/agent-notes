@@ -19,6 +19,7 @@ from agent_notes.core import actor as core_actor
 from agent_notes.core import kernel
 from agent_notes.core.change_log import write_change
 from agent_notes.core.db import _conn
+from agent_notes.core.errors import AgentNotesError, ErrorCode
 from agent_notes.core.lifecycle import (
     is_open,
     is_terminal,
@@ -27,7 +28,8 @@ from agent_notes.core.lifecycle import (
     transition_for as _lifecycle_transition_for,
 )
 
-from . import _common, _independence, _seal
+from . import _common, _independence, _lease, _seal
+from ._lease import LeaseSession
 
 KIND = "work_item"
 ENTITY_TYPE = "work_item"
@@ -686,14 +688,86 @@ def review_transition(
         return dict(folded)
 
 
+class LeaseNotOwnedError(AgentNotesError, ValueError):
+    """Heartbeat or release of a lease the caller doesn't hold (WI-090).
+
+    Also a ``ValueError``, so library callers that caught the other lease
+    refusals as ``ValueError`` still catch this one.
+    """
+
+
+def _lock_lease(conn: psycopg.Connection, entity_id: str) -> dict | None:
+    """Lock and return the item's lease row for the rest of the transaction."""
+    cur = conn.cursor(row_factory=dict_row)
+    cur.execute(
+        "SELECT * FROM work_item_leases WHERE entity_id = %s FOR UPDATE",
+        (entity_id,),
+    )
+    row = cur.fetchone()
+    return dict(row) if row is not None else None
+
+
+def _require_lease_owner(
+    lease: dict,
+    *,
+    identifier: str,
+    action: str,
+    actor_id: str,
+    caller: LeaseSession,
+) -> None:
+    """Refuse ``action`` unless the caller holds ``lease`` (WI-090).
+
+    A lease that records a session belongs to that session and its actor; a
+    lease with no session (written before migration 862, or claimed with no
+    explicit session identity) belongs to its actor. Expiry doesn't change the
+    owner: an expired lease is claimable, and only a claim takes it over.
+    """
+    owner_session = lease.get("session_key")
+    if lease["actor_id"] == actor_id and owner_session in (None, caller.session_key):
+        return
+    owner = (
+        f"session {owner_session!r} ({lease['actor_id']})"
+        if owner_session is not None
+        else f"actor {lease['actor_id']!r}"
+    )
+    raise LeaseNotOwnedError(
+        ErrorCode.LEASE_NOT_OWNED,
+        f"Work item {identifier!r} is leased by {owner}; only the lease holder can "
+        f"{action} it (claim it once the lease expires)",
+        {
+            "identifier": identifier,
+            "action": action,
+            "lease_actor_id": lease["actor_id"],
+            "lease_session_key": owner_session,
+            "lease_expires_at": lease["expires_at"].isoformat(),
+            "caller_actor_id": actor_id,
+            "caller_session_key": caller.session_key,
+            "caller_session_source": caller.source,
+        },
+    )
+
+
 def claim_work_item(
     project_id: int,
     identifier: str,
     ttl_seconds: int,
+    lease_session: LeaseSession | None = None,
 ) -> dict:
+    """Claim the item; the lease belongs to ``lease_session`` (WI-090).
+
+    ``lease_session`` defaults to :func:`_lease.resolve_lease_session`; the CLI
+    resolves it itself so it can report the recorded key.
+    """
     stamped_actor = core_actor.write_actor().actor_id
+    # Session identity first: no lookup runs while the item is locked, and an
+    # unresolvable bare AGENT_NOTES_SESSION fails before anything is written.
+    if lease_session is None:
+        lease_session = _lease.resolve_lease_session()
+    lease_session = lease_session.for_claim()
     with _conn() as conn:
         workspace_id = _common.resolve_workspace_for_project(conn, project_id)
+        # Provenance only (it may match by cwd); resolved before any row lock.
+        producer = _independence.resolve_producer(conn)
         _seal.seal_for_write(conn, project_id, identifier, stamped_actor)
         cur = conn.cursor(row_factory=dict_row)
         cur.execute(
@@ -725,7 +799,6 @@ def claim_work_item(
             raise ValueError(f"Work item {identifier!r} is already claimed")
 
         # Write claim op
-        producer = _independence.resolve_producer(conn)
         op = kernel.commit_op(
             conn,
             entity_id=entity_id,
@@ -744,17 +817,21 @@ def claim_work_item(
             actor_id=stamped_actor,
         )
 
+        # The lease belongs to the claiming session (WI-090); None leaves it
+        # actor-owned. The upsert always sets session_key, NULL included, so a
+        # takeover never inherits the previous holder's session.
         cur.execute(
             """
-            INSERT INTO work_item_leases (entity_id, actor_id, expires_at)
-            VALUES (%s, %s, now() + make_interval(secs => %s))
+            INSERT INTO work_item_leases (entity_id, actor_id, session_key, expires_at)
+            VALUES (%s, %s, %s, now() + make_interval(secs => %s))
             ON CONFLICT (entity_id) DO UPDATE SET
                 actor_id = EXCLUDED.actor_id,
+                session_key = EXCLUDED.session_key,
                 acquired_at = now(),
                 expires_at = EXCLUDED.expires_at,
                 heartbeat_count = work_item_leases.heartbeat_count + 1
             """,
-            (entity_id, stamped_actor, ttl_seconds),
+            (entity_id, stamped_actor, lease_session.session_key, ttl_seconds),
         )
 
         kernel.emit_event(
@@ -784,6 +861,8 @@ def claim_work_item(
             payload={
                 "actor_id": stamped_actor,
                 "ttl_seconds": ttl_seconds,
+                # The lease owner (WI-090); the op's producer block is provenance.
+                "lease_session_key": lease_session.session_key,
             },
             actor=stamped_actor,
         )
@@ -795,22 +874,42 @@ def claim_work_item(
 def release_work_item(
     project_id: int,
     identifier: str,
+    lease_session: LeaseSession | None = None,
 ) -> dict:
     stamped_actor = core_actor.write_actor().actor_id
+    # Session identity first: no lookup runs while the item is locked.
+    if lease_session is None:
+        lease_session = _lease.resolve_lease_session()
     with _conn() as conn:
         workspace_id = _common.resolve_workspace_for_project(conn, project_id)
-        _seal.seal_for_write(conn, project_id, identifier, stamped_actor)
+        # Provenance only (it may match by cwd); resolved before any row lock.
+        producer = _independence.resolve_producer(conn)
+        locked = _seal.lock_row(conn, project_id, identifier)
+        if locked is None:
+            raise ValueError(f"Work item not found: {identifier!r} in project {project_id}")
+        entity_id = locked["entity_id"]
+
+        # Only the lease holder may release it (WI-090). Checked under the row
+        # locks and before the seal, so a refusal writes nothing. With no
+        # lease there is nothing to take from anyone.
+        lease = _lock_lease(conn, entity_id)
+        caller = lease_session.for_lease(lease)
+        if lease is not None:
+            _require_lease_owner(
+                lease,
+                identifier=identifier,
+                action="release",
+                actor_id=stamped_actor,
+                caller=caller,
+            )
+
+        _seal.seal(conn, locked, stamped_actor)
         cur = conn.cursor(row_factory=dict_row)
         cur.execute(
             "SELECT * FROM work_items WHERE project_id = %s AND identifier = %s",
             (project_id, identifier),
         )
         old = cur.fetchone()
-        if old is None:
-            raise ValueError(f"Work item not found: {identifier!r} in project {project_id}")
-
-        entity_id = old["entity_id"]
-        producer = _independence.resolve_producer(conn)
 
         # Write release op
         op = kernel.commit_op(
@@ -886,8 +985,12 @@ def heartbeat_work_item(
     project_id: int,
     identifier: str,
     ttl_seconds: int,
+    lease_session: LeaseSession | None = None,
 ) -> dict:
     stamped_actor = core_actor.write_actor().actor_id
+    # Session identity first: no lookup runs while the item is locked.
+    if lease_session is None:
+        lease_session = _lease.resolve_lease_session()
     with _conn() as conn:
         workspace_id = _common.resolve_workspace_for_project(conn, project_id)
         cur = conn.cursor(row_factory=dict_row)
@@ -896,6 +999,19 @@ def heartbeat_work_item(
             raise ValueError(f"Work item not found: {identifier!r} in project {project_id}")
 
         entity_id = old["entity_id"]
+
+        # Only the lease holder may renew it (WI-090), expired or not; the
+        # lease row stays locked from the check to the update.
+        lease = _lock_lease(conn, entity_id)
+        if lease is None:
+            raise ValueError(f"Work item {identifier!r} is not claimed — cannot heartbeat")
+        _require_lease_owner(
+            lease,
+            identifier=identifier,
+            action="heartbeat",
+            actor_id=stamped_actor,
+            caller=lease_session.for_lease(lease),
+        )
 
         cur.execute(
             """
@@ -908,8 +1024,6 @@ def heartbeat_work_item(
             (ttl_seconds, entity_id),
         )
         row = cur.fetchone()
-        if row is None:
-            raise ValueError(f"Work item {identifier!r} is not claimed — cannot heartbeat")
 
         op = kernel.commit_op(
             conn,
