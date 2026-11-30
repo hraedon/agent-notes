@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from typing import Any
 
 from agent_notes.cli.common import (
     EXIT_CONFLICT,
+    EXIT_GENERIC,
     EXIT_NOT_CONFIGURED,
     EXIT_NOT_FOUND,
     EXIT_SUCCESS,
@@ -892,15 +894,44 @@ def cmd_wi_rebuild_cache(args: argparse.Namespace) -> int:
     return EXIT_SUCCESS
 
 
-def _emit_coded(exc: AgentNotesError, use_json: bool) -> int:
-    """Render a coded lease refusal (e.g. ``LEASE_NOT_OWNED``, WI-090) as a conflict."""
+# Exit codes for the coded lease failures (WI-090); anything else is a conflict.
+_LEASE_EXIT_CODES = {
+    "SESSION_NOT_FOUND": EXIT_NOT_FOUND,
+    "VM_ID_UNRESOLVED": EXIT_NOT_CONFIGURED,
+    "STORE_UNAVAILABLE": EXIT_GENERIC,
+}
+
+
+def _emit_lease_error(exc: AgentNotesError, use_json: bool) -> int:
+    """Render a lease refusal (``LEASE_NOT_OWNED``) or session failure (WI-090)."""
     return emit_error(
         exc.code,
         exc.message,
         use_json=use_json,
         detail=exc.detail,
-        exit_code=EXIT_CONFLICT,
+        exit_code=_LEASE_EXIT_CODES.get(str(exc.code), EXIT_CONFLICT),
     )
+
+
+def _lease_session_or_error(use_json: bool) -> tuple[Any, int | None]:
+    """Resolve the caller's lease session before any write (WI-090)."""
+    from agent_notes.core.work_item._lease import LeaseSessionError, resolve_lease_session
+
+    try:
+        session = resolve_lease_session()
+    except LeaseSessionError as exc:
+        return None, _emit_lease_error(exc, use_json)
+    if not use_json:
+        for warning in session.warnings:
+            print(f"warning: {warning}", file=sys.stderr)
+    return session, None
+
+
+def _with_warnings(doc: dict, session: Any) -> dict:
+    """Add the session resolution's warnings to a JSON result, when there are any."""
+    if session.warnings:
+        doc["warnings"] = list(session.warnings)
+    return doc
 
 
 def cmd_wi_claim(args: argparse.Namespace) -> int:
@@ -913,14 +944,21 @@ def cmd_wi_claim(args: argparse.Namespace) -> int:
         report_resolution_failure(args, code)
         return code
 
+    from agent_notes.core.work_item._native import LeaseNotOwnedError
     from agent_notes.core.work_item_model import WorkItemModel
 
+    session, rc = _lease_session_or_error(use_json)
+    if rc is not None:
+        return rc
     try:
         wi = WorkItemModel.claim_work_item(
             project_id=proj_id,
             identifier=args.identifier,
             ttl_seconds=args.ttl,
+            lease_session=session,
         )
+    except LeaseNotOwnedError as exc:
+        return _emit_lease_error(exc, use_json)
     except ValueError as exc:
         return emit_error(
             "VALIDATION_FAILED",
@@ -930,7 +968,8 @@ def cmd_wi_claim(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        print(json.dumps({"work_item": strip_work_item_embedding(wi)}, indent=2, default=str))
+        doc = {"work_item": strip_work_item_embedding(wi)}
+        print(json.dumps(_with_warnings(doc, session), indent=2, default=str))
     else:
         print(f"Claimed: **{wi['identifier']}** (expires in {args.ttl}s)")
     return EXIT_SUCCESS
@@ -946,15 +985,20 @@ def cmd_wi_release(args: argparse.Namespace) -> int:
         report_resolution_failure(args, code)
         return code
 
+    from agent_notes.core.work_item._native import LeaseNotOwnedError
     from agent_notes.core.work_item_model import WorkItemModel
 
+    session, rc = _lease_session_or_error(use_json)
+    if rc is not None:
+        return rc
     try:
         wi = WorkItemModel.release_work_item(
             project_id=proj_id,
             identifier=args.identifier,
+            lease_session=session,
         )
-    except AgentNotesError as exc:
-        return _emit_coded(exc, use_json)
+    except LeaseNotOwnedError as exc:
+        return _emit_lease_error(exc, use_json)
     except ValueError as exc:
         return emit_error(
             "VALIDATION_FAILED",
@@ -964,7 +1008,8 @@ def cmd_wi_release(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        print(json.dumps({"work_item": strip_work_item_embedding(wi)}, indent=2, default=str))
+        doc = {"work_item": strip_work_item_embedding(wi)}
+        print(json.dumps(_with_warnings(doc, session), indent=2, default=str))
     else:
         print(f"Released: **{wi['identifier']}**")
     return EXIT_SUCCESS
@@ -980,16 +1025,21 @@ def cmd_wi_heartbeat(args: argparse.Namespace) -> int:
         report_resolution_failure(args, code)
         return code
 
+    from agent_notes.core.work_item._native import LeaseNotOwnedError
     from agent_notes.core.work_item_model import WorkItemModel
 
+    session, rc = _lease_session_or_error(use_json)
+    if rc is not None:
+        return rc
     try:
         lease = WorkItemModel.heartbeat_work_item(
             project_id=proj_id,
             identifier=args.identifier,
             ttl_seconds=args.ttl,
+            lease_session=session,
         )
-    except AgentNotesError as exc:
-        return _emit_coded(exc, use_json)
+    except LeaseNotOwnedError as exc:
+        return _emit_lease_error(exc, use_json)
     except ValueError as exc:
         return emit_error(
             "VALIDATION_FAILED",
@@ -999,7 +1049,7 @@ def cmd_wi_heartbeat(args: argparse.Namespace) -> int:
         )
 
     if use_json:
-        print(json.dumps({"lease": lease}, indent=2, default=str))
+        print(json.dumps(_with_warnings({"lease": lease}, session), indent=2, default=str))
     else:
         print(
             f"Heartbeat: **{args.identifier}** "

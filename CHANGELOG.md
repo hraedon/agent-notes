@@ -13,11 +13,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   another actor or another session could renew or drop someone else's lease
   and let the item run twice. `claim` now records the claiming session in
   `work_item_leases.session_key`, and heartbeat and release need that session
-  and the claiming actor. A lease with no session (written before this change,
-  or claimed where no session resolves) is held by its actor. An expired lease
-  keeps its owner until a claim takes it over. A refusal writes nothing and
-  returns the new `LEASE_NOT_OWNED` error code (exit 4), with the holder and
-  the caller in `detail`. Apply migration `862`.
+  and the claiming actor. The session comes only from `AGENT_NOTES_SESSION`
+  (inherited by child processes) or the harness's own session variable, never
+  from the working directory; harness variables that disagree leave it
+  unidentified and add a `warnings` entry to the `claim --json` result. A
+  lease with no session (written before this change, or claimed with no
+  session identity) is held by its actor. An expired lease keeps its owner
+  until a claim takes it over. A refusal writes nothing and returns the new
+  `LEASE_NOT_OWNED` error code (exit 4), with the holder and the caller in
+  `detail`; a session that can't be looked up fails with `SESSION_NOT_FOUND`
+  (or `AMBIGUOUS_SESSION`, `VM_ID_UNRESOLVED`) instead. Apply migration `862`,
+  and run the new code on **every host before relying on session ownership**:
+  a claim by older code that takes over an expired lease keeps the previous
+  holder's session on it.
 - **Repeated work-item ops no longer collide.** An `op_id` was a pure content
   hash and every native op parents the entity, so a second identical
   heartbeat (same actor and TTL), a field set back to an earlier value, a
