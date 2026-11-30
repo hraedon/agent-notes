@@ -432,26 +432,21 @@ class AgentNotesKnowledgeProvider:
             raw = knowledge_index_health(workspace_id, project_id)
             total = int(raw.get("total") or 0)
             indexed = int(raw.get("vector_indexed") or 0)
-            pending = int(raw.get("pending_sync") or 0)
-            signed = int(raw.get("signed") or 0)
             missing = max(total - indexed, 0)
             semantic_state = KnowledgeState.CURRENT if missing == 0 else KnowledgeState.PARTIAL
             state = semantic_state
             findings: list[str] = []
             if missing:
                 findings.append(f"{missing} exact record(s) are not vector indexed")
-            if pending:
-                findings.append(f"{pending} record(s) await authority synchronization")
-                state = (
-                    KnowledgeState.STALE if pending == total and total else KnowledgeState.PARTIAL
-                )
             posture = IndexPosture(
                 exact_records=total,
                 vector_indexed=indexed,
                 vector_missing=missing,
-                pending_sync=pending,
-                signed_records=signed,
-                native_records=max(total - signed, 0),
+                # Kept for the v1 shape. Every note is native since Plan 026,
+                # so none awaits synchronization or names regista.
+                pending_sync=0,
+                signed_records=0,
+                native_records=total,
                 latest_update=_iso(raw.get("latest_update")),
                 semantic_search=semantic_state,
             )
@@ -551,18 +546,6 @@ def _item_from_row(
     preview_value = row.get("body_preview")
     if preview_value is None and body_value is not None:
         preview_value = str(body_value)[:240]
-    entity_ref_value = row.get("regista_note_id")
-    entity_ref = str(entity_ref_value) if entity_ref_value is not None else None
-    pending = bool(row.get("pending_sync", False))
-    if pending:
-        authority_state = KnowledgeState.STALE
-    elif entity_ref is not None:
-        # The local row identifies a signed regista entity, but this read did
-        # not replay/verify that entity's event chain. Do not turn projection
-        # presence into a proof claim.
-        authority_state = KnowledgeState.UNKNOWN
-    else:
-        authority_state = KnowledgeState.CURRENT
     return KnowledgeItem(
         name=name,
         workspace=workspace,
@@ -572,9 +555,11 @@ def _item_from_row(
         body=body,
         body_preview=str(preview_value or ""),
         attributes=dict(row.get("attributes") or {}),
-        entity_ref=entity_ref,
-        authority="regista" if entity_ref is not None else "agent-notes-native",
-        authority_state=authority_state,
+        # Native Postgres is the only authority (Plan 026). entity_ref stays
+        # in the v1 shape, always null.
+        entity_ref=None,
+        authority="agent-notes-native",
+        authority_state=KnowledgeState.CURRENT,
         created_at=_iso(row.get("created_at")),
         updated_at=_iso(row.get("updated_at")),
         score=float(row["score"]) if row.get("score") is not None else None,

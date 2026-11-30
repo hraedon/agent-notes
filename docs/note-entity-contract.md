@@ -1,6 +1,9 @@
 # Note Entity Contract (Plan 018 WI-1.1)
 
-**Status:** Active 2026-07-09.
+**Status:** Historical. Active 2026-07-09; superseded by Plan 026, which made
+memories and reflections native-only. Migration 870 (Plan 026 Phase 4) dropped
+`memories.regista_note_id` and `pending_sync`; the old regista note ids are
+kept in `regista_provenance` (`entity_kind = 'memory'`, keyed by `memories.id`).
 **Owner:** regista (entity shape) + agent-notes (write path) + dossier (read surface).
 **References:** regista Plan 022 (entity generalization), agent-notes Plan 018,
 dossier Plan 009 (knowledge-note entity).

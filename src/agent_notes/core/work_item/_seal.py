@@ -15,6 +15,11 @@ supersedes an earlier tombstone: regista re-mirrored some natively deleted
 items, so the cache row is the live truth. It writes nothing when the fold
 already matches, so it is safe to call before every native mutation and from
 the one-shot bulk backfill that ran at the Plan 025 cutover.
+
+The regista id comes from ``regista_provenance`` (migration 870), which took
+over from the dropped ``work_items.regista_work_item_id`` column (Plan 026
+Phase 4). It goes into both ops, as before: in the create stub it is what makes
+the stub's op_id equal a regista-era entity_id.
 """
 
 from __future__ import annotations
@@ -88,6 +93,18 @@ def _create_op_id(conn: psycopg.Connection, entity_id: str) -> str | None:
     return row["op_id"] if row is not None else None
 
 
+def regista_id(conn: psycopg.Connection, entity_id: str) -> str | None:
+    """The regista work-item id recorded for ``entity_id``, if it had one."""
+    cur = conn.cursor(row_factory=dict_row)
+    cur.execute(
+        "SELECT regista_id FROM regista_provenance "
+        "WHERE entity_kind = 'work_item' AND local_id = %s",
+        (entity_id,),
+    )
+    row = cur.fetchone()
+    return str(row["regista_id"]) if row is not None else None
+
+
 def _max_lamport(conn: psycopg.Connection, entity_id: str) -> int:
     cur = conn.cursor(row_factory=dict_row)
     cur.execute(
@@ -110,8 +127,7 @@ def seal(conn: psycopg.Connection, row: dict, actor_id: str) -> list[str]:
         return []
 
     entity_id = row["entity_id"]
-    regista_id = row.get("regista_work_item_id")
-    regista_id = str(regista_id) if regista_id is not None else None
+    rid = regista_id(conn, entity_id)
     anchor = _create_op_id(conn, entity_id)
     if anchor is None:
         anchor = kernel.commit_op(
@@ -119,7 +135,7 @@ def seal(conn: psycopg.Connection, row: dict, actor_id: str) -> list[str]:
             entity_id=entity_id,
             entity_type=ENTITY_TYPE,
             op_type="create",
-            payload={"identifier": row["identifier"], "regista_work_item_id": regista_id},
+            payload={"identifier": row["identifier"], "regista_work_item_id": rid},
             actor_id=actor_id,
         )["op_id"]
 
@@ -138,7 +154,7 @@ def seal(conn: psycopg.Connection, row: dict, actor_id: str) -> list[str]:
         payload={
             "sealed_state": sealed,
             "reason": SEAL_REASON,
-            "regista_work_item_id": regista_id,
+            "regista_work_item_id": rid,
             # Distinguishes a re-seal of an identical state at a later point.
             "after_lamport": _max_lamport(conn, entity_id),
         },

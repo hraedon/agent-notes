@@ -107,6 +107,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   hooks that called it were cleared on 2026-10-29, so `outbox` is an unknown
   subcommand again (exit 2). `agent-notes init <repo>` still removes the old
   hook if a copy resurfaces, and `doctor`'s `legacy_outbox` check stays.
+- **The regista mirror columns (Plan 026 Phase 4, migration `870`).** Apply
+  migration `870_drop_regista_mirror_columns.sql` after a backup. It drops
+  `work_items.regista_work_item_id`, `work_items.pending_sync`,
+  `memories.regista_note_id` and `memories.pending_sync`, and their four
+  indexes. The regista ids are provenance, so it first copies every non-null
+  one into a new `regista_provenance` table (`entity_kind`, `local_id` =
+  `work_items.entity_id` or `memories.id`, `regista_id`, `project_id`,
+  `label`). The seal reads it, so a regista-era row sealed after the drop
+  gets the same ops as before. The migration refuses to run while any row has
+  `pending_sync = true`. JSON output changes:
+  - Work-item and breadcrumb `--json` output that prints the whole cache row
+    (`get`, `query`/`find`, `file`, `update`, `close`, `review list` and the
+    like) no longer includes `regista_work_item_id` or `pending_sync`.
+  - The knowledge provider (`agent-notes.knowledge.v1`) keeps its shape:
+    item `entity_ref` is always `null`, `authority` always
+    `agent-notes-native` with state `current`; index posture reports
+    `pending_sync` 0, `signed_records` 0 and `native_records` equal to
+    `exact_records`. The 138 notes that named regista as their authority, with
+    state `unknown`, now read as native and `current`.
+- **`install-harness` cleanup of regista settings.** Earlier releases removed
+  the `REGISTA_DSN`, `REGISTA_KEY_PATH`, `REGISTA_REQUIRE_SSL` and
+  `AGENT_NOTES_REGISTA_WRITES` entries (and the `regista.*` config keys) they
+  had written. That one-release cleanup is deleted; a re-install no longer
+  touches them. `AGENT_NOTES_REGISTA_WRITES` still refuses every write
+  (`RETIRED_SETTING`), and `doctor`'s `retired_settings` check still fails on
+  it.
 
 ### Changed
 

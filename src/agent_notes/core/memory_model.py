@@ -395,8 +395,7 @@ def browse_knowledge(
         cur.execute(
             f"""
             SELECT id, workspace_id, project_id, name, memory_type,
-                   LEFT(body, 240) AS body_preview, attributes, regista_note_id,
-                   pending_sync, created_at, updated_at
+                   LEFT(body, 240) AS body_preview, attributes, created_at, updated_at
             FROM memories
             WHERE {" AND ".join(conditions)}
             ORDER BY updated_at DESC
@@ -414,7 +413,7 @@ def get_knowledge_memory(workspace_id: int, project_id: int, name: str) -> dict 
         cur.execute(
             """
             SELECT id, workspace_id, project_id, name, memory_type, body, attributes,
-                   supersedes, regista_note_id, pending_sync, created_at, updated_at
+                   supersedes, created_at, updated_at
             FROM memories WHERE project_id = %s AND workspace_id = %s
             AND name = %s AND active = true
             """,
@@ -458,7 +457,7 @@ def search_memories_exact(
         cur.execute(
             f"""
             SELECT id, workspace_id, project_id, name, memory_type, body,
-                   attributes, regista_note_id, pending_sync, created_at, updated_at
+                   attributes, created_at, updated_at
             FROM memories
             WHERE {" AND ".join(conditions)}
             ORDER BY
@@ -488,8 +487,6 @@ def knowledge_index_health(
             f"""
             SELECT count(*) AS total,
                    count(*) FILTER (WHERE embedding IS NOT NULL) AS vector_indexed,
-                   count(*) FILTER (WHERE pending_sync) AS pending_sync,
-                   count(*) FILTER (WHERE regista_note_id IS NOT NULL) AS signed,
                    max(updated_at) AS latest_update
             FROM memories
             WHERE {" AND ".join(conditions)}
@@ -521,7 +518,7 @@ def search_knowledge_semantic(
         cur.execute(
             f"""
             SELECT id, workspace_id, project_id, name, memory_type, body,
-                   attributes, regista_note_id, pending_sync,
+                   attributes,
                    1 - (embedding <=> %s::vector) AS score,
                    created_at, updated_at
             FROM memories
