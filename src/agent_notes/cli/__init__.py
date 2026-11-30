@@ -358,7 +358,7 @@ def _cmd_contract() -> int:
             exit_code=EXIT_GENERIC,
         )
 
-    print(json.dumps(manifest, indent=2, ensure_ascii=False))
+    print(json.dumps(manifest, indent=2))
     return EXIT_SUCCESS
 
 

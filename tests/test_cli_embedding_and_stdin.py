@@ -448,3 +448,9 @@ def test_stdin_body_that_is_not_utf8_fails_with_an_envelope() -> None:
     assert proc.returncode != 0
     envelope = json.loads(proc.stdout.decode("utf-8"))
     assert envelope["error"]["code"] == "VALIDATION_FAILED"
+
+
+def test_stdin_body_normalizes_line_endings_like_the_text_layer_did() -> None:
+    proc = _pipe_body(b"one\r\ntwo\rthree\n")
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+    assert proc.stdout.decode("utf-8") == "one\ntwo\nthree\n"

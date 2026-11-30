@@ -464,7 +464,8 @@ def read_body_arg(body: str, *, use_json: bool = False) -> str:
     layer: on Windows a piped stdin is decoded with the ANSI code page
     (cp1252), which garbles every non-ASCII body and turns some bytes into
     lone surrogates that Postgres then refuses. A leading BOM (PowerShell
-    can emit one) is dropped. Bytes that aren't UTF-8 fail with
+    can emit one) is dropped and line endings become LF, as the text
+    layer's universal newlines did. Bytes that aren't UTF-8 fail with
     ``VALIDATION_FAILED`` before anything is written.
     """
     if body != "-":
@@ -474,7 +475,7 @@ def read_body_arg(body: str, *, use_json: bool = False) -> str:
         return sys.stdin.read()
     raw = buffer.read()
     try:
-        return raw.decode("utf-8-sig")
+        text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         code = emit_error(
             "VALIDATION_FAILED",
@@ -484,6 +485,9 @@ def read_body_arg(body: str, *, use_json: bool = False) -> str:
             detail=str(exc),
         )
         raise SystemExit(code) from exc
+    # The text layer this replaces did universal-newline translation; keep it,
+    # or a CRLF file stores CRLF and prints back as CR CR LF on Windows.
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def strip_work_item_embedding(row: dict[str, Any]) -> dict[str, Any]:
@@ -526,7 +530,7 @@ def _output(data: Any, use_json: bool) -> None:
         from importlib.metadata import version
 
         payload = {"version": version("agent-notes"), **data}
-        print(json.dumps(payload, indent=2, default=str, ensure_ascii=False))
+        print(json.dumps(payload, indent=2, default=str))
     else:
         print(data)
 

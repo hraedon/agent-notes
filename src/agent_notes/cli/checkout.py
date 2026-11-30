@@ -32,7 +32,7 @@ class _CheckoutError(Exception):
 
 
 def _print_json(data: dict[str, Any]) -> None:
-    print(json.dumps(data, indent=2, default=str, ensure_ascii=False))
+    print(json.dumps(data, indent=2, default=str))
 
 
 def _vm(args: argparse.Namespace) -> str:

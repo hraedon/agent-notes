@@ -8,9 +8,12 @@ the ANSI code page on Windows.
 
 from __future__ import annotations
 
+import codecs
 import os
 import subprocess
 import sys
+
+import pytest
 
 
 def _non_utf8_env(**extra: str) -> dict[str, str]:
@@ -33,11 +36,16 @@ def _probe_encoding(env: dict[str, str]) -> str:
     ).stdout.strip()
 
 
-def test_the_probe_environment_really_is_not_utf8() -> None:
-    assert _probe_encoding(_non_utf8_env()).lower().replace("-", "") != "utf8"
+def _require_non_utf8_child() -> None:
+    # A Windows host whose ANSI code page is 65001 already pipes UTF-8, and
+    # the tests below would pass without the fix. Skip rather than pass.
+    encoding = _probe_encoding(_non_utf8_env())
+    if codecs.lookup(encoding).name == "utf-8":
+        pytest.skip(f"child stdio is already UTF-8 ({encoding}); nothing to reproduce")
 
 
 def test_review_help_survives_a_non_utf8_pipe() -> None:
+    _require_non_utf8_child()
     proc = subprocess.run(
         [sys.executable, "-m", "agent_notes.cli", "work-item", "review", "--help"],
         capture_output=True,
@@ -65,3 +73,24 @@ def test_explicit_pythonioencoding_is_respected() -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip().lower().replace("-", "") in ("latin1", "iso88591")
+
+
+def test_isolated_mode_ignores_an_inherited_pythonioencoding() -> None:
+    """The hook re-runs itself with -I, where Python ignores PYTHONIOENCODING;
+    the helper must not defer to a setting the interpreter didn't apply."""
+    _require_non_utf8_child()
+    script = (
+        "import sys\n"
+        "from agent_notes._stdio import use_utf8_stdio\n"
+        "use_utf8_stdio()\n"
+        "print(sys.stdout.encoding)\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", script],
+        capture_output=True,
+        text=True,
+        env=_non_utf8_env(PYTHONIOENCODING="utf-8"),
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert codecs.lookup(proc.stdout.strip()).name == "utf-8"

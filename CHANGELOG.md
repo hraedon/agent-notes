@@ -11,16 +11,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`--body -` / `--append-body -` read the body from stdin** on `work-item`
   and `breadcrumb` `file`/`update`, `work-item request`, and `memory`
   `add`/`update` (WI-100). The bytes are decoded as UTF-8 whatever the
-  console code page (a BOM is dropped); a body that isn't UTF-8 fails with
-  `VALIDATION_FAILED` before anything is written.
+  console code page (a BOM is dropped, line endings become LF); a body that
+  isn't UTF-8 fails with `VALIDATION_FAILED` before anything is written.
 - **`confer-plan` skill:** a read-only, multi-lineage plan conferral before
   high-risk or multi-repo work (WI-100).
 
 ### Changed
 
 - **Work-item JSON output omits the generated `embedding` vector** on every
-  write and read path; `work-item diagnose --json` shows op-payload
-  embeddings as `<omitted>` without touching the stored op log (WI-100).
+  write and read path, `work-item diagnose --json` included (WI-100).
+- **CLI JSON on stdout is ASCII-escaped.** `msg`, `checkout`, `contract`,
+  `export` and the common output helper wrote raw non-ASCII, which crashed on
+  a cp1252 pipe or was misread by a consumer decoding with another code page
+  (PowerShell's `ConvertFrom-Json`). Escaped JSON parses the same everywhere.
 - **`suite.env` parsing matches agent-capability-broker's `cred_vault`.** An
   unquoted value loses a trailing ` # comment` (a `#` with no whitespace
   before it, as in a URL fragment, is kept); a quoted value ends at its
@@ -33,8 +36,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ANSI code page (cp1252), so `work-item review --help` crashed on its arrows
   and hook, orient and `work-item get` text reached harnesses with non-cp1252
   characters mangled. The CLI and `agent-notes-hook` now switch redirected
-  stdout/stderr to UTF-8 at startup. A console (already UTF-8) and an
-  explicit `PYTHONIOENCODING` are left alone.
+  stdout/stderr to UTF-8 at startup. An interactive console and an explicit
+  `PYTHONIOENCODING` (when Python honours it) are left alone. Text captured
+  by Windows PowerShell is decoded with `[Console]::OutputEncoding`; set it
+  to UTF-8 to read non-ASCII text output.
+- **The OpenCode plugin decodes CLI output as a stream.** A per-chunk
+  `toString()` turned a UTF-8 character split across two pipe chunks into
+  replacement characters, after the mailbox message had been claimed.
 - **Repeated work-item ops no longer collide.** An `op_id` was a pure content
   hash and every native op parents the entity, so a second identical
   heartbeat (same actor and TTL), a field set back to an earlier value, a
