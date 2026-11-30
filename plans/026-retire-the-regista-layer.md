@@ -365,6 +365,23 @@ there's never a release where `producer.py` is gone and nothing replaces it.
      step 2 is the final copy;
    - remove the ingress DNS name.
 
+   **Status 2026-11-30:**
+   - Kubernetes: done. No `hindsight` namespace, PVC or Argo CD application
+     exists on the infra, prod or monitoring clusters. The release didn't
+     survive the k3s → Talos migration (homelab `docs/migration-plan.md`).
+   - DNS: done 2026-11-30. `hindsight` and `hindsight-api` A records
+     (dynamic, both pointing at the prod edge, which answered 404) were
+     removed from AD zone `k8s.hraedon.com` with homelab
+     `scripts/ad-dns.ps1` through `cred:prod-dns`.
+   - Archive: `SHA256SUMS` in `/mnt/bulk/hindsight-retirement-20261029/`
+     still verifies.
+   - **Left for the owner:** drop the `hindsight` database and role on
+     mvmpostgres01. Agents have SSH there as `itadmin`, but sudo needs a
+     password and there's no Postgres role:
+     `sudo -u postgres psql -c 'DROP DATABASE hindsight' -c 'DROP ROLE hindsight'`
+     (check the role name with `\du` first). The homelab inventory still
+     lists `hindsight` among mvmpostgres01's databases.
+
 ## 8. Review record (2026-10-29)
 
 Reviewers: GPT-6.1-sol (`codex exec`, read-only) and Gemini 4 Argon medium
