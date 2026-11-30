@@ -946,6 +946,64 @@ def test_breadcrumb_find_scopes(default_project):
     assert {"BC-SCOPE-PROJ", "BC-SCOPE-OTHER"}.issubset(ids)
 
 
+@pytest.mark.parametrize(
+    "noun,key,ident",
+    [("work-item", "work_items", "WI-7102"), ("breadcrumb", "breadcrumbs", "WI-7103")],
+)
+def test_exact_id_lookup_outside_project_scope_returns_every_project(
+    default_project, noun, key, ident
+):
+    """WI-102: an identifier is unique per project, so workspace/global scope
+    must return each project's item, not an arbitrary one of them."""
+    from agent_notes.core import db as _db
+    from agent_notes.core.work_item_model import WorkItemModel
+
+    ws = _db.get_or_create_workspace("default", "Default Workspace")
+    other_proj = _db.get_or_create_project(
+        ws.id, slug="other", name="other", repo_root=os.path.abspath("/projects/other")
+    )
+    for proj, title in ((default_project, "In sf2"), (other_proj, "In other")):
+        WorkItemModel.file_work_item(
+            proj.id,
+            identifier=ident,
+            title=title,
+            kind="task",
+            status="open",
+            embedding=[0.0] * 768,
+        )
+
+    for scope_args in (("--scope", "workspace", "--workspace", "default"), ("--scope", "global")):
+        r = _run(noun, "find", "--text", ident, *scope_args, "--json", check=False)
+        assert r.returncode == 0, r.stderr
+        rows = json.loads(r.stdout)[key]
+        assert {(row["project_slug"], row["identifier"]) for row in rows} == {
+            ("sf2", ident),
+            ("other", ident),
+        }, scope_args
+
+    r = _run(
+        noun, "find", "--text", ident, "--scope", "workspace", "--workspace", "default", check=False
+    )
+    assert r.returncode == 0, r.stderr
+    assert f"sf2/{ident}" in r.stdout and f"other/{ident}" in r.stdout
+
+    # project scope still returns the single local item
+    r = _run(
+        noun,
+        "find",
+        "--text",
+        ident,
+        "--workspace",
+        "default",
+        "--project",
+        "sf2",
+        "--json",
+        check=False,
+    )
+    assert r.returncode == 0, r.stderr
+    assert [row["title"] for row in json.loads(r.stdout)[key]] == ["In sf2"]
+
+
 def test_workspace_list(default_project):
     r = _run("workspace", "list", "--json", check=False)
     assert r.returncode == 0, r.stderr

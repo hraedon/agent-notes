@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **An exact-ID `find` outside project scope returns every match** (WI-102).
+  Identifiers are unique only within a project, but `work-item find` and
+  `breadcrumb find` with `--scope workspace` or `--scope global` asked for one
+  row, so `--text WI-001` silently showed an arbitrary project's WI-001. They
+  now return all of them, and the text output prefixes each with its project
+  (`sf2/WI-001`). JSON rows already carried `project_slug`.
 - **Repeated work-item ops no longer collide.** An `op_id` was a pure content
   hash and every native op parents the entity, so a second identical
   heartbeat (same actor and TTL), a field set back to an earlier value, a

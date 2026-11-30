@@ -265,7 +265,9 @@ def cmd_bc_find(args: argparse.Namespace) -> int:
                 project_id=proj_id,
                 workspace_id=ws_id,
                 identifier=text,
-                limit=1,
+                # WI-102: an identifier is unique only within a project, so a
+                # workspace or global lookup must return every match.
+                limit=1 if proj_id is not None else min(args.limit or 50, 200),
             )
             if not rows:
                 rows = WorkItemModel.query_work_items(
@@ -302,7 +304,12 @@ def cmd_bc_find(args: argparse.Namespace) -> int:
         else:
             print(f"{len(rows)} work item(s) found:")
             for r in rows:
-                print(f"- **{r['identifier']}** ({r['kind']} / {r['status']}) — {r['title']}")
+                # Outside project scope the same identifier can name items
+                # in several projects (WI-102), so say which project.
+                where = f"{r['project_slug']}/" if proj_id is None and r.get("project_slug") else ""
+                print(
+                    f"- **{where}{r['identifier']}** ({r['kind']} / {r['status']}) — {r['title']}"
+                )
     return EXIT_SUCCESS
 
 
