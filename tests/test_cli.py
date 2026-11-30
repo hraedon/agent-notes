@@ -1521,3 +1521,16 @@ def test_custom_id_lookup_names_the_workspace_in_global_scope(default_project, n
     assert r.returncode == 0, r.stderr
     assert f"default/sf2/{ident}" in r.stdout
     assert f"lab/sf2/{ident}" in r.stdout
+
+
+def test_plain_word_matching_an_identifier_stays_a_text_search(default_project):
+    """WI-102 review: an item whose identifier is a plain word must not hide
+    text matches, so only identifier-shaped queries take the exact path."""
+    from agent_notes.cli.common import looks_like_identifier
+
+    assert looks_like_identifier("WI-102")
+    assert looks_like_identifier("BC-025")
+    assert looks_like_identifier("WI-RETRY")
+    assert looks_like_identifier("42")
+    assert not looks_like_identifier("retry")
+    assert not looks_like_identifier("add retry")

@@ -260,9 +260,12 @@ def cmd_bc_find(args: argparse.Namespace) -> int:
 
     if args.text:
         text = args.text.strip()
-        # WI-102: try the identifier first, whatever its format (custom IDs
-        # like WI-RETRY included), so an exact match never needs an embedding.
-        exact_id_rows = exact_identifier_rows(WorkItemModel, text, proj_id, ws_id)
+        # WI-102: an identifier-shaped query (WI-102, WI-RETRY) is tried as an
+        # exact identifier first, so it never needs an embedding; a plain word
+        # stays a text search.
+        exact_id_rows = exact_identifier_rows(
+            WorkItemModel, text, proj_id, ws_id, limit=getattr(args, "limit", None)
+        )
         if exact_id_rows:
             rows = exact_id_rows
         elif text.isdigit() or (
