@@ -30,6 +30,7 @@ def vm() -> str:
 
 @pytest.fixture
 def checkout(tmp_path: Path, monkeypatch, vm) -> dict:
+    monkeypatch.setattr(review_cli, "_windows", lambda: False)
     remote = tmp_path / "remote.git"
     repo = tmp_path / "work"
     subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
@@ -130,6 +131,7 @@ def test_unpushed_head_is_refused_unless_allowed(capsys, checkout):
 
 def test_review_vm_comes_from_the_environment(capsys, checkout, monkeypatch):
     _push(checkout["repo"])
+    monkeypatch.setattr(review_cli, "_windows", lambda: True)
     monkeypatch.setenv(review_cli.REVIEW_VM_ENV, "MVMCC02")
     code, out = _request(
         capsys,
@@ -215,7 +217,7 @@ def test_show_and_list_track_status(capsys, checkout, vm):
 
     code, shown = _cli(capsys, "review", "show", str(rid), "--json")
     assert code == 0
-    assert set(shown) == {"request", "status", "reply", "attempt", "artifact"}
+    assert set(shown) == {"request", "status", "reply", "attempt", "artifact", "outcome"}
     assert shown["status"] == "queued" and shown["reply"] is None
 
     assert m.claim_requests("rev-box", claimer="rev-box/dispatcher")
@@ -240,8 +242,86 @@ def test_show_and_list_track_status(capsys, checkout, vm):
     item = listed["requests"][0]
     assert item["status"] == "replied" and item["head"] == checkout["head"]
     assert item["to_vm"] == "rev-box" and item["project"] == checkout["slug"]
+    assert item["outcome"]["verdict"] is None
+    for key, expected in [("head", 0), ("base", 4)]:
+        assert (
+            _cli(capsys, "review", "show", str(rid), "--expect-head", checkout[key], "--json")[0]
+            == expected
+        )
+    assert m.review_metadata(-1, [rid]) == {}
 
 
 def test_show_unknown_request(capsys, checkout):
     code, out = _cli(capsys, "review", "show", "999999999", "--json")
     assert code == 2 and out["error"]["code"] == "NOT_FOUND"
+
+
+def test_local_windows_stops_before_send(capsys, checkout, vm, monkeypatch):
+    _push(checkout["repo"])
+    monkeypatch.setattr(review_cli, "_windows", lambda: True)
+    monkeypatch.setenv(review_cli.REVIEW_VM_ENV, vm.upper())
+    for extra in ([], ["--on", vm.upper()]):
+        code, out = _request(capsys, *extra, "--json")
+        assert code and out["error"]["code"] == "REVIEW_PLATFORM_UNSUPPORTED"
+        assert "request_id" not in out
+    assert not m.list_requests(checkout["ws"], from_session=checkout["session"])
+    code, out = _request(capsys, "--on", "approved-box", "--json")
+    assert code == 0 and out["to_vm"] == "approved-box"
+    assert len(m.list_requests(checkout["ws"], from_session=checkout["session"])) == 1
+
+
+def test_failure_and_conflicting_replies(capsys, checkout):
+    _push(checkout["repo"])
+    _, out = _request(capsys, "--on", "review-box", "--json")
+    rid = out["request_id"]
+    assert out["outcome"]["execution"] == "unknown"
+    for code, expected in [("FAILED", "failed"), ("FAILED", "failed"), ("OTHER", "conflict")]:
+        m.reply(
+            rid,
+            from_vm="review-box",
+            from_project=checkout["slug"],
+            body="private",
+            payload={"job": "review", "status": "error", "request_id": rid, "error_code": code},
+        )
+        show = _cli(capsys, "review", "show", str(rid), "--json")[1]
+        listed = _cli(capsys, "review", "list", "--mine", "--json")[1]["requests"][0]
+        assert show["outcome"] == listed["outcome"]
+        assert show["outcome"]["execution"] == expected
+        assert show["outcome"]["verdict"] is None
+        assert "private" not in json.dumps(listed)
+        assert all(r["claimed_by"] is None for r in m.replies_to(rid))
+
+
+def test_late_delivery_and_unavailable_journal(capsys, checkout, monkeypatch):
+    import psycopg
+
+    _push(checkout["repo"])
+    code, out = _request(capsys, "--on", "late-vm", "--wait", "0.2", "--json")
+    assert code == 2
+    rid = json.loads(out["error"]["detail"])["request_id"]
+    payload = dict(
+        job="review",
+        status="ok",
+        request_id=rid,
+        attempt_id=str(uuid.uuid4()),
+        base_sha=checkout["base"],
+        head_sha=checkout["head"],
+        artifact_digest="0" * 64,
+        verdict="accept",
+        recommendation="store_only",
+    )
+    m.reply(rid, from_vm="late-vm", from_project=checkout["slug"], body="late", payload=payload)
+
+    def read():
+        return _cli(capsys, "review", "show", str(rid), "--json")[1]["outcome"]
+
+    result = read()
+    assert result["evidence"] == "missing" and result["verdict"] is None
+
+    def unavailable(*args):
+        raise psycopg.OperationalError("offline")
+
+    monkeypatch.setattr(review_cli, "_attempt_and_artifact", unavailable)
+    result = read()
+    assert result["evidence"] == "unavailable" and result["verdict"] is None
+    assert len(m.list_requests(checkout["ws"], from_session=checkout["session"])) == 1

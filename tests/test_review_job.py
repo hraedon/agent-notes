@@ -220,6 +220,20 @@ def test_review_job_replies_with_the_verdict(ws, vm, project, repos):
     assert attempt["status"] == "result_validated"
     assert attempt["work_item_entity_id"] == f"brief:agent-message-{req['id']}"
     assert attempt["repository_identity"] == f"default/{project}"
+    from agent_notes.cli.review import _attempt_and_artifact, _outcome
+
+    outcome = _outcome(req, [reply])
+    assert outcome["verdict"] is None
+    _attempt_and_artifact(req, reply, outcome)
+    assert outcome["evidence"] == "matched" and outcome["verdict"] == "accept"
+    assert outcome["recommendation"] == "store_only"
+    for field, value in (("artifact_digest", "0" * 64), ("verdict", "request_changes")):
+        altered = dict(reply, payload=dict(payload, **{field: value}))
+        outcome = _outcome(req, [altered])
+        _attempt_and_artifact(req, altered, outcome)
+        assert outcome["evidence"] == "mismatch" and outcome["verdict"] is None
+    stale = dict(reply, payload=dict(payload, head_sha="1" * 40))
+    assert _outcome(req, [stale])["execution"] == "conflict"
     assert m.get_message(req["id"])["claimed_by"] == f"{vm}/dispatcher"
 
 
@@ -230,6 +244,11 @@ def test_request_changes_reply_lists_bounded_findings(ws, vm, project, repos):
     _run(vm, FakeRunner(_document("request_changes", findings)))
     reply = _reply(req["id"])
     assert reply["payload"]["verdict"] == "request_changes"
+    from agent_notes.cli.review import _attempt_and_artifact, _outcome
+
+    outcome = _outcome(req, [reply])
+    _attempt_and_artifact(req, reply, outcome)
+    assert outcome["evidence"] == "matched" and outcome["verdict"] == "request_changes"
     assert reply["payload"]["blocking_findings"] == 5
     assert "Blocking findings (5):" in reply["body"]
     assert "more in the full artifact" in reply["body"]

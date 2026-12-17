@@ -60,7 +60,7 @@ To get an independent review of your branch, for example from Claude when you
 are Codex, push the branch, then:
 
 ```text
-agent-notes review request --reviewer claude --base main --head HEAD [--brief "what to focus on"] [--work-item <ID>] --json
+agent-notes review request --reviewer claude --base main --head HEAD [--brief "what to focus on" | --work-item <ID>] --json
 ```
 
 A read-only reviewer runs on the review machine and the verdict comes back to
@@ -69,3 +69,11 @@ don't need to wait: keep working or end your turn. To block on it instead,
 add `--wait 600`, or run `msg await --reply-to <request id>`. Use
 `agent-notes review show <request id>` for the full result. The verdict is
 input for you and the operator, and it changes no work-item state.
+
+Choose either a brief or a work item. For a Windows caller, specify an approved
+Linux or Mac worker with --on WORKER unless already configured. A queue receipt,
+a reply or a zero exit does not establish approval. On timeout, use
+agent-notes review show ID --expect-head FULL_SHA --json before retrying. Check outcome.execution,
+outcome.evidence (matched), verdict and recommendation against the exact
+base and head. Stop on missing fields or conflicts. A store_only result has
+no gate authority. Only the existing work-item review path changes state.

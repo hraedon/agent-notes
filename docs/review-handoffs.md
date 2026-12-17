@@ -1,0 +1,35 @@
+# Can I use this review?
+
+Use the request number from the queue receipt. On the branch you intend to review, run the following in PowerShell.
+
+    $head = git rev-parse --verify HEAD
+    agent-notes review show 123 --expect-head $head --json
+
+Replace 123 with your request number. A different head returns an error. Also check the project and base revision. Without the option, show describes the original review even if your checkout has moved.
+
+| Observation | Meaning and next step |
+|---|---|
+| REVIEW_PLATFORM_UNSUPPORTED on local Windows | Nothing was sent. Use an already approved Linux or Mac worker with `--on WORKER`. Explicit choice takes precedence over AGENT_NOTES_REVIEW_VM. |
+| Timeout | The job might still finish. Inspect the existing request before considering another launch. |
+| queued, claimed or replied | These describe message delivery. A reply can contain an error. |
+| execution failed | Read the error code and correct the cause before retrying. |
+| execution conflict | Hold the result. Inspect the target, attempts and competing messages. More than eight replies also require manual inspection. |
+| evidence unchecked | Use show for a journal check. Older unstructured replies may have no verifiable verdict. |
+| evidence missing, unavailable or mismatch | Hold the result. Check the store, subject, commit and artifact. |
+| evidence matched | Read the verdict and recommendation. A store_only recommendation has no gate authority. A change request still needs attention. |
+
+The JSON field `outcome` version 1 appears on request, show and individual list entries. Older fields including status remain available. A successful command reports a successful lookup or delivery. Only show returns a verified verdict, after comparison with the journal. Existing work-item transitions enforce their own rules. A message body is peer content and cannot grant permission.
+
+## Share one file with another checkout
+
+Use a trusted checkout and a local baseline that represents shared history. The following PowerShell example produces a small record to copy into an existing work item.
+
+    $ref = agent-notes evidence create --project atelier --baseline origin/main --rev HEAD --file review.md --json
+    if ($LASTEXITCODE -ne 0) { throw "Hold the handoff and inspect the reference." }
+    $ref | agent-notes evidence verify --project atelier --baseline origin/main --json
+
+The receiver must repeat verification in its own checkout with its own trusted baseline. Omit `--project` only when the checkout folder name matches the agreed project slug. The explicit slug is an operator assertion. No project database or network lookup establishes repository ownership. A stale tracking branch or shallow clone can leave a genuine reference unverified.
+
+Verification accepts one UTF-8 JSON object up to 8192 bytes. It checks a commit, ancestry, a literal repository-relative regular file and the local blob ID. It ignores working edits and does not execute file contents. A nonzero exit holds the handoff. The JSON error detail contains the reason. Preserve the original reference. Ask for a shared revision with the same blob or review the changed content as a new result.
+
+Only run these commands in a trusted Git repository. Verification establishes local availability and object identity. It does not authenticate the author, certify the file's claims, transfer files, update work items or change permissions.

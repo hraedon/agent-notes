@@ -1134,6 +1134,35 @@ def replies_to(message_id: int) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def review_metadata(workspace_id: int, ids: list[int]) -> dict[int, list[dict]]:
+    """Bounded reply metadata in one batch. A ninth delivery signals overflow."""
+    if not ids:
+        return {}
+    with _conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT chosen.id, r.from_vm, r.payload
+            FROM unnest(%s::bigint[]) AS chosen(id)
+            CROSS JOIN LATERAL (
+              SELECT from_vm, jsonb_build_object(
+                'job', payload->'job', 'request_id', payload->'request_id',
+                'status', payload->'status', 'error_code', payload->'error_code',
+                'attempt_id', payload->'attempt_id', 'artifact_digest', payload->'artifact_digest',
+                'verdict', payload->'verdict', 'recommendation', payload->'recommendation',
+                'base_sha', payload->'base_sha', 'head_sha', payload->'head_sha'
+              ) AS payload FROM agent_messages
+              WHERE workspace_id=%s AND reply_to=chosen.id AND kind='reply'
+              ORDER BY id LIMIT 9
+            ) r
+        """,
+            (ids, workspace_id),
+        ).fetchall()
+    grouped: dict[int, list[dict]] = {}
+    for row in rows:
+        grouped.setdefault(row["id"], []).append(dict(row))
+    return grouped
+
+
 def list_requests(
     workspace_id: int,
     *,
@@ -1156,7 +1185,8 @@ def list_requests(
             f"""
             SELECT {columns},
                    (SELECT min(r.id) FROM agent_messages r
-                    WHERE r.reply_to = m.id AND r.kind = 'reply') AS reply_id
+                    WHERE r.reply_to = m.id AND r.kind = 'reply' AND r.workspace_id=m.workspace_id)
+                   AS reply_id
             FROM agent_messages m
             WHERE {" AND ".join(conditions)}
             ORDER BY m.id DESC

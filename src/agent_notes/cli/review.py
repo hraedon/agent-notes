@@ -48,6 +48,10 @@ class _GitError(Exception):
     pass
 
 
+def _windows() -> bool:
+    return os.name == "nt"
+
+
 def _review_vm(explicit: str | None, current: str) -> str:
     if explicit:
         return explicit.strip().lower()
@@ -177,6 +181,15 @@ def cmd_review_request(args: argparse.Namespace) -> int:
     brief = _bounded(brief, MAX_BRIEF_BYTES)
 
     to_vm = _review_vm(args.on, caller.vm)
+    if _windows() and to_vm == caller.vm.strip().lower():
+        return emit_error(
+            "REVIEW_PLATFORM_UNSUPPORTED",
+            f"Review cannot run on this Windows machine ({to_vm}). Nothing was sent. "
+            "Choose an approved Linux or Mac worker and retry with --on WORKER.",
+            detail={"to_vm": to_vm},
+            use_json=use_json,
+            exit_code=EXIT_CONFLICT,
+        )
     payload: dict[str, Any] = {
         "job": "review",
         "reviewer": args.reviewer,
@@ -216,12 +229,9 @@ def cmd_review_request(args: argparse.Namespace) -> int:
         )
     if not pushed:
         warnings.append("head is not pushed; the review fails unless the reviewing VM has it")
-    if os.name == "nt" and to_vm == caller.vm:
-        warnings.append(
-            f"{to_vm} is Windows, where review jobs can't run; set {REVIEW_VM_ENV} or pass --on"
-        )
 
     def output(reply: dict | None) -> None:
+        outcome = _outcome(msg, [reply] if reply else [])
         if use_json:
             _print_json(
                 {
@@ -234,6 +244,7 @@ def cmd_review_request(args: argparse.Namespace) -> int:
                     "instruction": INSTRUCTION,
                     "reply": reply,
                     "warnings": warnings,
+                    "outcome": outcome,
                 }
             )
         else:
@@ -248,6 +259,7 @@ def cmd_review_request(args: argparse.Namespace) -> int:
             else:
                 print()
                 print(messaging.format_peer_message(reply))
+                print(_describe(outcome))
         sys.stdout.flush()
 
     if not args.wait:
@@ -292,7 +304,90 @@ def _status(request: dict, reply_id: int | None) -> str:
     return "queued"
 
 
-def _attempt_and_artifact(reply: dict | None) -> tuple[dict | None, dict | None]:
+def _outcome(request: dict, replies: list[dict]) -> dict:
+    spec = messaging.payload_of(request)
+    result = dict(
+        version=1,
+        request_id=request["id"],
+        delivery=_status(request, 1 if replies else None),
+        execution="unknown",
+        verdict=None,
+        recommendation=None,
+        evidence="unchecked",
+        target=request.get("to_vm"),
+        base_sha=spec.get("base"),
+        head_sha=spec.get("head"),
+        attempt_id=None,
+        artifact_digest=None,
+        error_code=None,
+    )
+    if not replies:
+        return result
+    keys = (
+        "job",
+        "request_id",
+        "status",
+        "error_code",
+        "attempt_id",
+        "artifact_digest",
+        "verdict",
+        "recommendation",
+        "base_sha",
+        "head_sha",
+    )
+
+    def signature(row):
+        data = messaging.payload_of(row)
+        return (row.get("from_vm"), *(data.get(k) for k in keys))
+
+    if any(signature(row) != signature(replies[0]) for row in replies[1:]):
+        return dict(result, execution="conflict", evidence="mismatch")
+    data = messaging.payload_of(replies[0])
+    if (
+        spec.get("job") != "review"
+        or data.get("job") != "review"
+        or type(data.get("request_id")) is not int
+        or data["request_id"] != request["id"]
+        or replies[0].get("from_vm") != request.get("to_vm")
+    ):
+        return result
+    if len(replies) > 8:
+        return dict(result, execution="conflict", evidence="mismatch")
+    if data.get("status") == "error":
+        return dict(result, execution="failed", error_code=data.get("error_code"))
+    if data.get("status") != "ok":
+        return result
+    if any(data.get(key + "_sha") != spec.get(key) for key in ("base", "head")):
+        return dict(result, execution="conflict", evidence="mismatch")
+    if data.get("verdict") not in ("accept", "request_changes") or data.get(
+        "recommendation"
+    ) not in ("store_only", "would_adversarial_pass", "would_request_changes"):
+        return result
+    try:
+        uuid.UUID(str(data.get("attempt_id")))
+    except ValueError:
+        return dict(result, evidence="missing")
+    return dict(
+        result,
+        execution="succeeded",
+        attempt_id=data["attempt_id"],
+        artifact_digest=data.get("artifact_digest"),
+    )
+
+
+def _describe(outcome: dict) -> str:
+    if outcome["execution"] == "failed":
+        return "Review failed. No verdict. Inspect the request details before retrying."
+    if outcome["execution"] == "conflict":
+        return "Review records disagree. Hold this result for inspection."
+    if outcome["evidence"] == "matched":
+        return f"Review: {outcome['verdict']} ({outcome['recommendation']}). No work-item change."
+    return f"Review {outcome['execution']}. Evidence {outcome['evidence']}. No verified verdict."
+
+
+def _attempt_and_artifact(
+    request: dict, reply: dict, outcome: dict
+) -> tuple[dict | None, dict | None]:
     payload = messaging.payload_of(reply or {})
     attempt_id = payload.get("attempt_id")
     if not attempt_id:
@@ -301,12 +396,30 @@ def _attempt_and_artifact(reply: dict | None) -> tuple[dict | None, dict | None]
         attempt_uuid = uuid.UUID(str(attempt_id))
     except ValueError:
         return None, None
-    from agent_notes.core import kernel
+    from agent_notes.core import db, kernel
     from agent_notes.core.db import _conn
     from agent_notes.core.work_item._review_journal import get_attempt
 
+    spec = messaging.payload_of(request)
+    if (
+        not isinstance(spec.get("project"), str)
+        or spec.get("workspace_id") != request["workspace_id"]
+        or (spec.get("work_item") and not spec.get("work_item_entity_id"))
+    ):
+        outcome.update(execution="conflict", evidence="mismatch")
+        return None, None
+    project = db.get_project(request["workspace_id"], spec["project"])
+    subject = spec.get("work_item_entity_id") or f"brief:agent-message-{request['id']}"
+    outcome["evidence"] = "missing"
     with _conn() as conn:
         attempt = get_attempt(conn, attempt_uuid)
+        if attempt and (
+            not project
+            or attempt["project_id"] != project.id
+            or str(attempt["work_item_entity_id"]) != str(subject)
+        ):
+            outcome.update(execution="conflict", evidence="mismatch")
+            return None, None
         artifact_text = None
         if attempt and attempt.get("artifact_digest"):
             artifact_text = kernel.get_blob(conn, attempt["artifact_digest"])
@@ -330,7 +443,41 @@ def _attempt_and_artifact(reply: dict | None) -> tuple[dict | None, dict | None]
         "completed_at",
     )
     attempt_out = {k: attempt.get(k) for k in keep} if attempt else None
-    artifact = json.loads(artifact_text) if artifact_text else None
+    if not attempt or not artifact_text:
+        return attempt_out, None
+    try:
+        artifact = json.loads(artifact_text)
+    except ValueError:
+        artifact = None
+    if (
+        not isinstance(artifact, dict)
+        or not isinstance(artifact.get("git"), dict)
+        or not isinstance(artifact.get("result"), dict)
+        or attempt["status"] not in ("result_validated", "transition_pending", "transition_applied")
+        or kernel.content_hash(artifact_text) != attempt["artifact_digest"]
+        or attempt["artifact_digest"] != payload.get("artifact_digest")
+        or artifact.get("prompt_digest") != attempt["prompt_digest"]
+        or artifact.get("identity_assurance") != attempt["identity_assurance"]
+        or (
+            attempt["identity_assurance"] != "attested"
+            and payload["recommendation"] != "store_only"
+        )
+        or (payload["verdict"] == "accept" and payload["recommendation"] == "would_request_changes")
+        or (
+            payload["verdict"] == "request_changes"
+            and payload["recommendation"] == "would_adversarial_pass"
+        )
+        or any(
+            attempt[k] != outcome[k] or artifact["git"].get(k) != outcome[k]
+            for k in ("base_sha", "head_sha")
+        )
+        or artifact["result"].get("verdict") != payload["verdict"]
+    ):
+        outcome.update(execution="conflict", evidence="mismatch")
+        return attempt_out, None
+    outcome.update(
+        evidence="matched", verdict=payload["verdict"], recommendation=payload["recommendation"]
+    )
     return attempt_out, artifact
 
 
@@ -352,19 +499,41 @@ def _print_artifact(artifact: dict) -> None:
 @_guarded
 def cmd_review_show(args: argparse.Namespace) -> int:
     request = messaging.get_message(args.id)
-    if request is None or request["kind"] != "request":
+    if (
+        request is None
+        or request["kind"] != "request"
+        or request["workspace_id"] != resolve_caller(args, register=False).workspace_id
+    ):
         return emit_error(
             "NOT_FOUND", f"no request #{args.id}", use_json=args.json, exit_code=EXIT_NOT_FOUND
         )
-    replies = messaging.replies_to(args.id)
+    replies = [
+        r for r in messaging.replies_to(args.id) if r["workspace_id"] == request["workspace_id"]
+    ]
     reply = replies[0] if replies else None
     status = _status(request, reply["id"] if reply else None)
-    attempt, artifact = _attempt_and_artifact(reply)
+    outcome = _outcome(request, replies)
+    if args.expect_head is not None and args.expect_head != outcome["head_sha"]:
+        return emit_error(
+            "VALIDATION_FAILED",
+            "This review covers a different revision. Request a review of the intended commit.",
+            use_json=args.json,
+            exit_code=EXIT_CONFLICT,
+        )
+    attempt = artifact = None
+    if reply and outcome["execution"] == "succeeded":
+        import psycopg
+
+        try:
+            attempt, artifact = _attempt_and_artifact(request, reply, outcome)
+        except psycopg.Error:
+            outcome["evidence"] = "unavailable"
     if args.json:
         _print_json(
             {
                 "request": request,
                 "status": status,
+                "outcome": outcome,
                 "reply": reply,
                 "attempt": attempt,
                 "artifact": artifact,
@@ -387,6 +556,7 @@ def cmd_review_show(args: argparse.Namespace) -> int:
     if reply is not None:
         print()
         print(messaging.format_peer_message(reply))
+    print(_describe(outcome))
     if attempt is not None:
         print()
         print(f"Attempt {attempt['attempt_id']}: {attempt['status']}")
@@ -412,6 +582,9 @@ def cmd_review_list(args: argparse.Namespace) -> int:
         from_session=caller.key if args.mine else None,
         limit=args.limit,
     )
+    metadata = messaging.review_metadata(
+        caller.workspace_id, [r["id"] for r in rows if r["reply_id"]]
+    )
     items = []
     for row in rows:
         payload = messaging.payload_of(row)
@@ -420,6 +593,7 @@ def cmd_review_list(args: argparse.Namespace) -> int:
                 "request_id": row["id"],
                 "status": _status(row, row["reply_id"]),
                 "reply_id": row["reply_id"],
+                "outcome": _outcome(row, metadata.get(row["id"], [])),
                 "from_session": row["from_session"],
                 "to_vm": row["to_vm"],
                 "project": payload.get("project"),
@@ -441,6 +615,8 @@ def cmd_review_list(args: argparse.Namespace) -> int:
             f"#{item['request_id']}  {item['status']:<8} {item['project']}  "
             f"{str(item['head'])[:12]} -> {item['to_vm']}  {item['title'] or ''}"
         )
+        if item["reply_id"]:
+            print(_describe(item["outcome"]))
     return EXIT_SUCCESS
 
 
@@ -479,6 +655,7 @@ def register_review_parsers(sub: argparse._SubParsersAction) -> None:
 
     show = review_sub.add_parser("show", help="Show a review request, its reply and artifact")
     show.add_argument("id", type=int)
+    show.add_argument("--expect-head", help="Require this full reviewed commit SHA")
     show.add_argument("--json", action="store_true")
     show.set_defaults(func=cmd_review_show)
 

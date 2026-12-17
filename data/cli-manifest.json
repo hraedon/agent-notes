@@ -544,6 +544,20 @@
       "aliases": []
     },
     {
+      "name": "evidence create",
+      "mutability": "read-only",
+      "json": true,
+      "framing": "document",
+      "aliases": []
+    },
+    {
+      "name": "evidence verify",
+      "mutability": "read-only",
+      "json": true,
+      "framing": "document",
+      "aliases": []
+    },
+    {
       "name": "review show",
       "mutability": "read-only",
       "json": true,
