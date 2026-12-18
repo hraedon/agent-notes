@@ -63,17 +63,17 @@ are Codex, push the branch, then:
 agent-notes review request --reviewer claude --base main --head HEAD [--brief "what to focus on" | --work-item <ID>] --json
 ```
 
-A read-only reviewer runs on the review machine and the verdict comes back to
-you as a direct, waking message (`kind reply`, with blocking findings). You
-don't need to wait: keep working or end your turn. To block on it instead,
-add `--wait 600`, or run `msg await --reply-to <request id>`. Use
-`agent-notes review show <request id>` for the full result. The verdict is
-input for you and the operator, and it changes no work-item state.
+A read-only reviewer runs on the chosen machine. With a resolved caller
+session the reply requests a wake. Otherwise check the project inbox.
+Keep working or use `--wait 600`. If the wait ends before delivery, inspect
+the existing request before any retry.
 
-Choose either a brief or a work item. For a Windows caller, specify an approved
-Linux or Mac worker with --on WORKER unless already configured. A queue receipt,
-a reply or a zero exit does not establish approval. On timeout, use
-agent-notes review show ID --expect-head FULL_SHA --json before retrying. Check outcome.execution,
-outcome.evidence (matched), verdict and recommendation against the exact
-base and head. Stop on missing fields or conflicts. A store_only result has
-no gate authority. Only the existing work-item review path changes state.
+Choose a brief or a work item. For a Windows caller, specify an approved
+Linux or Mac worker with `--on WORKER` unless already configured. A queue
+receipt, a reply or a zero exit does not establish approval. Use
+`agent-notes review show ID --expect-base MERGE_BASE --expect-head HEAD_SHA --json`
+with the full commit IDs. Confirm request, project, subject, worker and model.
+Require outcome version 1, execution `succeeded`, evidence `matched` and an
+explicit verdict. Hold on missing fields or conflicts. Treat a `store_only`
+recommendation as advice. A separate authorized work-item transition
+requires a reason and its own eligibility checks.

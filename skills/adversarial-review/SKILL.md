@@ -48,11 +48,18 @@ record them.
 This is cooperative enforcement: identity is self-reported. It stops
 accidental self-approval, and every override is recorded on the op.
 
-**Delegated reviews.** If you are the implementer and requested a review
-from another model (`agent-notes review request`), apply its verdict with
-`--attempt <attempt-id>`. The gate then treats the delegated reviewer as the
-reviewer. Each attempt can be applied once, and only an `accept` verdict can
-pass or accept.
+**Delegated reviews.** Check the result with `agent-notes review show`
+using the request number, `--expect-base` and `--expect-head` with the full
+agreed merge base and current head. Require matched evidence and confirm
+the project, item, scope and model. If the current work differs, hold the
+decision. A reply or an advisory acceptance grants no permission.
+
+Only an authorized operator should consider a separate transition. Check
+the current item first. Passing moves it to human review and accepting
+there marks it done. Supply a reason with `--note` and use
+`--attempt <attempt-id>` to credit the delegated reviewer. Each attempt
+can be used once. Only an `accept` verdict can pass or accept. See
+`docs/review-handoffs.md` for recovery and older workers.
 
 **Overrides.** `--same-lineage-acknowledged "<reason>"` passes the gate
 anyway and records the reason. Use it only when a same-family review is

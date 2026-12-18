@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- [Review handoffs](docs/review-handoffs.md) include separate delivery,
+  execution and evidence fields, optional exact commit checks on
+  `review show`, and local Git file references with
+  `agent-notes evidence create` and `agent-notes evidence verify`.
 - **`--body -` / `--append-body -` read the body from stdin** on `work-item`
   and `breadcrumb` `file`/`update`, `work-item request`, and `memory`
   `add`/`update` (WI-100). The bytes are decoded as UTF-8 whatever the
@@ -18,6 +22,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- A review targeting the same Windows machine stops before enqueue.
+  Reviewers still check their own platform. Text views keep unverified
+  peer instructions out of the verdict. A work-item review from an older
+  worker can lack the request number needed for verification. Upgrade
+  readers first and check the installed artifact before relying on it.
 - **Work-item JSON output omits the generated `embedding` vector** on every
   write and read path, `work-item diagnose --json` included (WI-100).
 - **CLI JSON on stdout is ASCII-escaped.** `msg`, `checkout`, `contract`,

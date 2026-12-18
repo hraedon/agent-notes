@@ -225,7 +225,7 @@ def cmd_review_request(args: argparse.Namespace) -> int:
     warnings: list[str] = []
     if caller.key is None:
         warnings.append(
-            f"no session resolved: the verdict goes to the {project} inbox and can't wake you"
+            f"no session resolved: the reply goes to the {project} inbox and can't wake you"
         )
     if not pushed:
         warnings.append("head is not pushed; the review fails unless the reviewing VM has it")
@@ -278,7 +278,7 @@ def cmd_review_request(args: argparse.Namespace) -> int:
     if reply is None:
         return emit_error(
             "AWAIT_TIMEOUT",
-            f"request #{msg['id']} has no verdict after {args.wait:g}s; "
+            f"request #{msg['id']} has no reply after {args.wait:g}s; "
             f"check later with `agent-notes review show {msg['id']}`",
             use_json=use_json,
             detail={"request_id": msg["id"]},
@@ -391,7 +391,10 @@ def _describe(outcome: dict, *, inspected: bool = False) -> str:
             if outcome["recommendation"] == "store_only"
             else "Any change requires a separate eligibility check."
         )
-        return f"Review evidence matched. {recommendation} No work item changed."
+        return (
+            f"Review evidence matched. {recommendation} "
+            "This lookup does not change work-item state."
+        )
     if outcome["delivery"] != "replied":
         return f"No reply yet. No verified verdict. Check the request with {show}."
     if not inspected:
@@ -740,12 +743,17 @@ def register_review_parsers(sub: argparse._SubParsersAction) -> None:
     )
     review_sub = review.add_subparsers(dest="review_cmd")
 
-    req = review_sub.add_parser("request", help="Queue a review job; the verdict comes back")
+    req = review_sub.add_parser("request", help="Queue a review and receive a reply")
     req.add_argument("--reviewer", required=True, choices=REVIEWERS)
     req.add_argument("--base", required=True, help="Base revision (the merge base is used)")
     req.add_argument("--head", required=True, help="Head revision; must be pushed")
     subject = req.add_mutually_exclusive_group()
-    subject.add_argument("--work-item", default=None, metavar="ID", help="Review against a WI")
+    subject.add_argument(
+        "--work-item",
+        default=None,
+        metavar="ID",
+        help="The worker reads the current title and body. The item must be in_review at dispatch.",
+    )
     subject.add_argument("--brief", default=None, help="What to review for ('-' reads stdin)")
     req.add_argument("--title", default=None, help="Short title (default: from the brief/head)")
     req.add_argument("--project", default=None, help="Project slug (default: from the cwd)")
@@ -755,7 +763,11 @@ def register_review_parsers(sub: argparse._SubParsersAction) -> None:
         "--timeout", type=float, default=None, help="Reviewer timeout in seconds (default 600)"
     )
     req.add_argument(
-        "--wait", type=float, default=None, metavar="SECONDS", help="Wait for the verdict"
+        "--wait",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="Wait for a reply, which can be an error. Check the result with review show.",
     )
     req.add_argument("--allow-unpushed", action="store_true", help="Skip the pushed-head check")
     req.add_argument("--json", action="store_true")

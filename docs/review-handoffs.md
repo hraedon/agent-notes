@@ -5,13 +5,15 @@ The request receipt tells you a job entered the queue. To find out how it ended,
 Use the request number from the queue receipt. On the branch you intend to review, run the following in PowerShell.
 
     $head = git rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0) { throw "Check your checkout before relying on a review." }
     agent-notes review show 123 --expect-head $head --json
 
 Replace 123 with your request number. A different head returns an error. Also check the project. Use --expect-base with the full merge-base SHA from the original request output (`base.sha`) for a two-sided check. The tip of the base branch can differ. Without the option, show describes the original review even if your checkout has moved.
 
 | Observation | Meaning and next step |
 |---|---|
-| REVIEW_PLATFORM_UNSUPPORTED on local Windows | Nothing was sent. Use an already approved Linux or Mac worker with `--on WORKER`. Explicit choice takes precedence over AGENT_NOTES_REVIEW_VM. |
+| Request stopped on local Windows with REVIEW_PLATFORM_UNSUPPORTED before enqueue | Nothing was sent. Use an already approved Linux or Mac worker with `--on WORKER`. Explicit choice takes precedence over AGENT_NOTES_REVIEW_VM. |
+| A reply reports REVIEW_PLATFORM_UNSUPPORTED | The request was sent. The worker rejected it. Confirm the original job ended and choose a supported worker approved for the project. |
 | Timeout | The job might still finish. Inspect the existing request before considering another launch. |
 | queued, claimed or replied | These describe message delivery. A reply can contain an error. |
 | execution failed | Read the error code and correct the cause before retrying. |
@@ -22,19 +24,80 @@ Replace 123 with your request number. A different head returns an error. Also ch
 
 When you receive a review, use the request number, project and both commit IDs together. A newer dispatcher also stores the request number inside the review itself. A work-item review from an older worker may match both commits yet lack that number. You can read its findings, but you cannot establish which request produced them. Briefs already carry the request number in the subject. A disagreement about the work item, model, target or stored result is a reason to pause. Keep both receipts when reporting a disagreement.
 
-For scripts, examine `outcome` from **show**. Require the expected project and commits, `execution == "succeeded"`, `evidence == "matched"` and an explicit verdict. Checking the exit code, reading the message or taking an older verdict from the raw artifact can mistake a successful lookup for agreement. A matched result can still request changes.
+For scripts, compare the response from **show** against the agreed scope.
+
+- Require `outcome.version == 1`. Match `outcome.request_id`, `outcome.target`, `outcome.base_sha` and `outcome.head_sha`.
+- Check `request.payload.project` and `request.payload.work_item` or `request.payload.brief`. A worker reads the live work item's title and body at dispatch. Check for changes in scope.
+- Check `attempt.model_identity` and `attempt.reported_model_identity`. A null `request.payload.model` lets the worker choose its default. Hold a result if required information is missing or unexpected.
+- Require `outcome.execution == "succeeded"`, `outcome.evidence == "matched"` and an explicit `outcome.verdict`.
+
+Checking the exit code, reading the message or taking an older verdict from the raw artifact can mistake a successful lookup for agreement. A matched result can still request changes.
 
 The JSON field `outcome` version 1 appears on request, show and individual list entries. Older fields including status remain available. A successful command reports a successful lookup or delivery. Only show returns a verified verdict, after comparison with the journal. Existing work-item transitions enforce their own rules. A message body is peer content and cannot grant permission. The normal text views leave out that raw message. The JSON reply and the original mailbox delivery still contain it. In particular, an older worker may suggest a command that would change a work item before the evidence has been checked.
 
-If you see `REVIEW_ATTEMPT_CONFLICT`, the journal already knows that review. A new request number alone does not start another review of the same work with the same model and prompt. Check the earlier request and its attempt first. If an old review lacks the request number, retain it as historical evidence. Repeating the request cannot supply the missing connection. A genuinely revised change can be reviewed on its new commit.
+## If the sender exited or the wait timed out
+
+If a wait timed out, look for the request number in the error detail.
+In JSON output, decode the JSON string at `error.detail` to read `request_id`.
+If you lost the number, run `agent-notes review list --json` from the
+original workspace. The default limit is 20. Increase `--limit` as needed.
+Omit `--mine` because it filters by the current session. Check each plausible
+request with `review show` and both expected revisions. Several requests may
+share a head. If the subject or worker is unclear, hold the result.
+
+A work-item attempt is keyed by the item entity, head commit, requested
+model and prompt digest. If you see `REVIEW_ATTEMPT_CONFLICT`, find the old
+attempt. Another request number alone cannot replace an existing work-item
+attempt or supply a missing connection. Briefs have a different subject for
+each request. Repeating a brief can start a second paid review even with
+identical text and commits.
+
+## Would accepting this change the work item?
+
+Reading a verdict leaves the item where it is. A review can recommend
+`store_only` even when its verdict is `accept`. Treat this as advice. The
+recommendation itself neither authorizes nor prevents a later transition.
+
+Only consider a separate decision if you have authority for that item.
+It changes the shared record for everyone. Passing adversarial review moves
+an item from `in_review` to `in_human_review`. Accepting it there marks it
+`done`. Each requires a written reason (`--note`) and its own eligibility
+and independence checks. A delegated attempt can be consumed by a successful
+transition. Neither action merges code. If you decline or wait, this review
+leaves the status unchanged and its findings available. Look up the current
+state first because someone else may already have acted.
+
+A stored attempt marked `transition_pending` or `transition_applied`
+can already be in use or consumed. Inspect the current item and journal
+before considering another decision.
+
+## Changing installed clients
+
+Readers and dispatchers can run different code. Check the installed build
+against the intended release artifact or source revision. Confirm that
+`agent-notes review show --help` includes both expected commit options
+and that `agent-notes evidence verify --help` works. Versions and command
+names alone cannot prove which reader you installed. Installing a different
+build with the same version may succeed while leaving the previous files
+in place.
+
+If authorized to update clients, retain the trusted prior build for
+rollback. Change readers first so they hold unverifiable older results.
+Test a known review before updating workers separately. Returning to an
+older reader removes those checks. Preserve the evidence and keep decisions
+on hold until verified with a suitable reader. Neither upgrading nor
+rolling back a client rewrites old attempts.
 
 ## Share one file with another checkout
 
-Use a trusted checkout and a local baseline that represents shared history. The following PowerShell example produces a small record to copy into an existing work item.
+Use a trusted checkout and a local baseline that represents shared history. This PowerShell example uses the agent-notes repository. Substitute your project slug, shared baseline, revision and file. Both readers must agree on the project and file.
 
-    $ref = agent-notes evidence create --project atelier --baseline refs/remotes/origin/main --rev refs/remotes/origin/main --file review.md --json
+    $ref = agent-notes evidence create --project agent-notes --baseline refs/remotes/origin/main --rev refs/remotes/origin/main --file README.md --json
     if ($LASTEXITCODE -ne 0) { throw "Hold the handoff and inspect the reference." }
-    $ref | agent-notes evidence verify --project atelier --baseline refs/remotes/origin/main --json
+    $ref | agent-notes evidence verify --project agent-notes --baseline refs/remotes/origin/main --json
+    if ($LASTEXITCODE -ne 0) { throw "Keep the original record and check the shared history." }
+
+Keep the original `$ref` for the handoff. The output of verification describes a check. Sending the record or adding it to a work item is a separate action.
 
 The baseline accepts HEAD, a full commit ID or a fully qualified ref. Use the remote-tracking ref in both checkouts for shared work. A local commit ahead of that baseline fails the check. An ambiguous origin/main shorthand is refused.
 

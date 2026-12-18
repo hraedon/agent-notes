@@ -555,7 +555,9 @@ def test_show_checks_the_recorded_recommendation_and_keeps_legacy_findings(
         assert result["reply"]["payload"]["recommendation"] == expected
 
 
-def test_work_item_review_binds_the_item_and_applies_with_attempt(ws, vm, project, repos, act_as):
+def test_work_item_review_binds_the_item_and_applies_with_attempt(
+    ws, vm, project, repos, act_as, capsys
+):
     from agent_notes.core.work_item_model import WorkItemModel
 
     act_as("agent:codex", GPT)
@@ -580,7 +582,10 @@ def test_work_item_review_binds_the_item_and_applies_with_attempt(ws, vm, projec
         outcome = _outcome(wrong, [reply])
         assert _attempt_and_artifact(wrong, reply, outcome) == (None, None)
         assert outcome["execution"] == "conflict" and outcome["verdict"] is None
-    assert f"work-item review pass RJ-1 --attempt {payload['attempt_id']}" in reply["body"]
+    assert payload["recommendation"] == "store_only"
+    assert f"Check the stored review with agent-notes review show {req['id']}" in reply["body"]
+    assert "a separate decision by an eligible reviewer" in reply["body"]
+    assert "work-item review" not in reply["body"] and "--attempt" not in reply["body"]
     assert runner.prompt.startswith("Perform an adversarial code review for this work item.")
     assert "Work item: RJ-1" in runner.prompt
     assert "value must become 2" in runner.prompt
@@ -596,6 +601,21 @@ def test_work_item_review_binds_the_item_and_applies_with_attempt(ws, vm, projec
     )
     assert WorkItemModel.get_work_item(pid, "RJ-1")["status"] == "in_human_review"
     assert _attempt_row(payload["attempt_id"])["status"] == "transition_applied"
+
+    # A later lookup must not imply the previously applied transition never happened.
+    import argparse
+
+    from agent_notes.cli.review import register_review_parsers
+
+    parser = argparse.ArgumentParser()
+    register_review_parsers(parser.add_subparsers(dest="command"))
+    args = parser.parse_args(["review", "show", str(req["id"])])
+    capsys.readouterr()
+    assert args.func(args) == 0
+    text = capsys.readouterr().out
+    assert "transition_applied" in text and "Review evidence matched" in text
+    assert "This lookup does not change work-item state." in text
+    assert "No work item changed." not in text and "work-item review pass" not in text
 
 
 def test_work_item_review_attempt_can_accept(ws, vm, project, repos, act_as):
@@ -922,6 +942,8 @@ def test_request_item_through_dispatch_and_show(
     assert shown["outcome"]["verdict"] == "accept"
     assert shown["outcome"]["recommendation"] == "store_only"
     assert "Review is advisory" in shown["reply"]["body"]
+    assert "work-item review" not in shown["reply"]["body"]
+    assert "No work item was advanced" in shown["reply"]["body"]
     assert shown["attempt"]["status"] == "result_validated"
     from agent_notes.core.work_item_model import WorkItemModel
 
