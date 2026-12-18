@@ -10,6 +10,7 @@ the request, its reply and the stored artifact. Distinct from
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -31,7 +32,6 @@ from agent_notes.cli.msg import (
     _guarded,
     _message_out,
     _print_json,
-    _read_body,
     add_as_argument,
     resolve_caller,
 )
@@ -85,6 +85,22 @@ def _resolve_rev(cwd: str, rev: str) -> str:
     if not rev or rev.startswith("-"):
         raise _GitError(f"not a revision: {rev!r}")
     return _git(cwd, "rev-parse", "--verify", "--end-of-options", f"{rev}^{{commit}}").strip()
+
+
+def _review_brief(value: str) -> str:
+    """Read redirected requirements before deriving a title or shortening the brief."""
+    if value != "-":
+        return value
+    stream = sys.stdin
+    if stream is None:
+        raise ValueError("no input")
+    if isinstance(stream, io.TextIOWrapper) and not stream.isatty():
+        # Python on Windows can silently decode a UTF-8 pipe using the ANSI code page.
+        # Respect an explicit input codec, but never replace or discard unreadable bytes.
+        codec = os.environ.get("PYTHONIOENCODING", "").partition(":")[0]
+        explicit = codec and not sys.flags.ignore_environment
+        stream.reconfigure(encoding=stream.encoding if explicit else "utf-8", errors="strict")
+    return stream.read()
 
 
 def _default_subject(cwd: str, base_sha: str, head_sha: str) -> tuple[str, str, bool]:
@@ -182,7 +198,16 @@ def cmd_review_request(args: argparse.Namespace) -> int:
             )
         brief = body
     elif args.brief is not None:
-        brief = _read_body(args.brief)
+        try:
+            brief = _review_brief(args.brief)
+        except (OSError, ValueError, LookupError):
+            return emit_error(
+                "VALIDATION_FAILED",
+                "Could not read the review brief. Nothing was sent. "
+                "Check the pipe and send UTF-8, or set PYTHONIOENCODING to the source encoding.",
+                use_json=use_json,
+                exit_code=EXIT_CONFLICT,
+            )
         first = next((line.strip() for line in brief.splitlines() if line.strip()), "")
         title = first or derived_title
     else:
@@ -881,7 +906,11 @@ def register_review_parsers(sub: argparse._SubParsersAction) -> None:
         metavar="ID",
         help="The worker reads the current title and body. The item must be in_review at dispatch.",
     )
-    subject.add_argument("--brief", default=None, help="What to review for ('-' reads stdin)")
+    subject.add_argument(
+        "--brief",
+        default=None,
+        help="What to review for ('-' reads stdin, UTF-8 for pipes by default)",
+    )
     req.add_argument("--title", default=None, help="Short title (default: from the brief/head)")
     req.add_argument("--project", default=None, help="Project slug (default: from the cwd)")
     req.add_argument("--on", default=None, metavar="VM", help=f"Reviewing VM ({REVIEW_VM_ENV})")

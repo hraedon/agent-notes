@@ -772,3 +772,78 @@ def test_default_commit_summary_reports_omitted_subjects(capsys, checkout, vm, m
     assert "commit summary" in receipt["warnings"][0]
     explicit = _request(capsys, "--on", worker, "--brief", "Check both.", "--json")[1]
     assert not explicit["warnings"]
+
+
+@pytest.mark.parametrize(
+    ("data", "current", "setting", "expected"),
+    [
+        (
+            "Check P + B ≥ 88\nOil − burn × 3\n".encode(),
+            "cp1252",
+            "",
+            "Check P + B ≥ 88\nOil − burn × 3\n",
+        ),
+        ("Café\r\nAt 88\r".encode(), "ascii", "", "Café\nAt 88\n"),
+        (b"Test only\n", "cp1252", "", "Test only\n"),
+        (b"Co\xfbts\n", "cp1252", "cp1252", "Coûts\n"),
+        (b"Check the full amount: \x80", "cp1252", "", None),
+        (b"Private instructions \xff", "utf-8", "utf-8:replace", None),
+    ],
+    ids=["symbols", "newlines", "ascii", "explicit", "invalid", "lossy"],
+)
+def test_review_pipe_decodes_the_original_or_stops(
+    capsys, checkout, monkeypatch, vm, data, current, setting, expected
+):
+    import io
+    import sys
+
+    if setting:
+        monkeypatch.setenv("PYTHONIOENCODING", setting)
+    else:
+        monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+    stream = io.TextIOWrapper(io.BytesIO(data), encoding=current, errors="replace")
+    monkeypatch.setattr(sys, "stdin", stream)
+    code, out = _request(
+        capsys, "--on", f"{vm}-worker", "--allow-unpushed", "--brief", "-", "--json"
+    )
+    requests = m.list_requests(checkout["ws"], from_session=checkout["session"])
+    if expected is None:
+        assert code == 4
+        assert requests == []
+        assert out["error"]["code"] == "VALIDATION_FAILED"
+        message = out["error"]["message"]
+        assert "Nothing was sent" in message and "UTF-8" in message
+        assert "Private" not in message and "amount" not in message
+    else:
+        assert code == 0
+        assert len(requests) == 1
+        sent = m.get_message(out["request_id"])["payload"]
+        assert sent["brief"] == expected
+        assert sent["title"] == expected.splitlines()[0]
+
+
+def test_review_pipe_unavailable_does_not_fall_back_to_commit_summary(
+    capsys, checkout, monkeypatch, vm
+):
+    import sys
+
+    monkeypatch.setattr(sys, "stdin", None)
+    code, out = _request(
+        capsys, "--on", f"{vm}-worker", "--allow-unpushed", "--brief", "-", "--json"
+    )
+    assert code == 4
+    assert "Nothing was sent" in out["error"]["message"]
+    assert m.list_requests(checkout["ws"], from_session=checkout["session"]) == []
+
+
+def test_review_pipe_respects_text_streams_and_literal_briefs(capsys, checkout, monkeypatch, vm):
+    import io
+    import sys
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("Read ≥ 5!\n"))
+    for arg, text in [("A direct Δ", "A direct Δ"), ("-", "Read ≥ 5!\n")]:
+        code, out = _request(
+            capsys, "--on", f"{vm}-worker", "--allow-unpushed", "--brief", arg, "--json"
+        )
+        assert code == 0
+        assert m.get_message(out["request_id"])["payload"]["brief"] == text
