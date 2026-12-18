@@ -285,6 +285,8 @@ def test_failure_and_conflicting_replies(capsys, checkout):
         )
         show = _cli(capsys, "review", "show", str(rid), "--json")[1]
         listed = _cli(capsys, "review", "list", "--mine", "--json")[1]["requests"][0]
+        details = show["outcome"].pop("deliveries", [])
+        assert len(details) == (len(m.replies_to(rid)) if len(m.replies_to(rid)) > 1 else 0)
         assert show["outcome"] == listed["outcome"]
         assert show["outcome"]["execution"] == expected
         assert show["outcome"]["verdict"] is None
@@ -325,3 +327,43 @@ def test_late_delivery_and_unavailable_journal(capsys, checkout, monkeypatch):
     result = read()
     assert result["evidence"] == "unavailable" and result["verdict"] is None
     assert len(m.list_requests(checkout["ws"], from_session=checkout["session"])) == 1
+
+
+def test_windows_default_target_without_configuration(capsys, checkout, vm, monkeypatch):
+    from agent_notes.core import config
+
+    _push(checkout["repo"])
+    monkeypatch.setattr(review_cli, "_windows", lambda: True)
+    monkeypatch.setattr(config, "_env_or_suite", lambda *args: None)
+    monkeypatch.setattr(m, "resolve_vm_id", lambda: vm.upper())
+    assert review_cli._review_vm(None, "  Foo ") == "foo"
+    code, out = _request(capsys, "--json")
+    assert code and out["error"]["code"] == "REVIEW_PLATFORM_UNSUPPORTED"
+    assert not m.list_requests(checkout["ws"], from_session=checkout["session"])
+
+
+def test_legacy_and_mixed_vm(capsys, checkout):
+    _push(checkout["repo"])
+    _, out = _request(capsys, "--on", "test-review", "--json")
+    row = m.get_message(out["request_id"])
+    payload = dict(job="review", status="error", error_code="test", request_id=row["id"])
+    reply = {"from_vm": "Test-Review", "payload": payload}
+    assert review_cli._outcome(row, [reply])["execution"] == "failed"
+    assert review_cli._outcome(row, [reply] * 9)["execution"] == "conflict"
+    assert review_cli._outcome(row, [dict(reply, from_vm="other")])["execution"] == "unknown"
+    legacy = dict(reply, payload=dict(payload, status="ok", verdict="accept"))
+    assert review_cli._outcome(row, [legacy])["evidence"] == "unchecked"
+    code, _ = _cli(
+        capsys,
+        "review",
+        "show",
+        str(row["id"]),
+        "--expect-base",
+        checkout["base"].upper(),
+        "--json",
+    )
+    assert code == 0
+    code, _ = _cli(
+        capsys, "review", "show", str(row["id"]), "--expect-base", checkout["head"], "--json"
+    )
+    assert code == 4

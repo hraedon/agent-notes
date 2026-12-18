@@ -59,7 +59,7 @@ def _review_vm(explicit: str | None, current: str) -> str:
     from agent_notes.core.suite_env import load_suite_env
 
     configured = _env_or_suite(REVIEW_VM_ENV, load_suite_env())
-    return configured.strip().lower() if configured else current
+    return (configured or current).strip().lower()
 
 
 def _git(cwd: str, *args: str) -> str:
@@ -304,6 +304,10 @@ def _status(request: dict, reply_id: int | None) -> str:
     return "queued"
 
 
+def _vm_name(value: object) -> str:
+    return value.strip().lower() if isinstance(value, str) else ""
+
+
 def _outcome(request: dict, replies: list[dict]) -> dict:
     spec = messaging.payload_of(request)
     result = dict(
@@ -338,7 +342,7 @@ def _outcome(request: dict, replies: list[dict]) -> dict:
 
     def signature(row):
         data = messaging.payload_of(row)
-        return (row.get("from_vm"), *(data.get(k) for k in keys))
+        return (_vm_name(row.get("from_vm")), *(data.get(k) for k in keys))
 
     if any(signature(row) != signature(replies[0]) for row in replies[1:]):
         return dict(result, execution="conflict", evidence="mismatch")
@@ -348,7 +352,8 @@ def _outcome(request: dict, replies: list[dict]) -> dict:
         or data.get("job") != "review"
         or type(data.get("request_id")) is not int
         or data["request_id"] != request["id"]
-        or replies[0].get("from_vm") != request.get("to_vm")
+        or not _vm_name(request.get("to_vm"))
+        or _vm_name(replies[0].get("from_vm")) != _vm_name(request.get("to_vm"))
     ):
         return result
     if len(replies) > 8:
@@ -356,6 +361,11 @@ def _outcome(request: dict, replies: list[dict]) -> dict:
     if data.get("status") == "error":
         return dict(result, execution="failed", error_code=data.get("error_code"))
     if data.get("status") != "ok":
+        return result
+    if not all(data.get(k) for k in ("base_sha", "head_sha")) or (
+        spec.get("work_item") and not spec.get("work_item_entity_id")
+    ):
+        # Older dispatchers omitted bindings. We cannot verify these records.
         return result
     if any(data.get(key + "_sha") != spec.get(key) for key in ("base", "head")):
         return dict(result, execution="conflict", evidence="mismatch")
@@ -385,6 +395,17 @@ def _describe(outcome: dict) -> str:
     return f"Review {outcome['execution']}. Evidence {outcome['evidence']}. No verified verdict."
 
 
+def _recommendation(attempt: dict, verdict: str) -> str:
+    """Dispatcher requests never opt into accepting asserted identity as attested."""
+    if (
+        str(attempt["work_item_entity_id"]).startswith("brief:")
+        or attempt["identity_assurance"] != "attested"
+        or not attempt.get("evidence_ref")
+    ):
+        return "store_only"
+    return "would_adversarial_pass" if verdict == "accept" else "would_request_changes"
+
+
 def _attempt_and_artifact(
     request: dict, reply: dict, outcome: dict
 ) -> tuple[dict | None, dict | None]:
@@ -404,7 +425,7 @@ def _attempt_and_artifact(
     if (
         not isinstance(spec.get("project"), str)
         or spec.get("workspace_id") != request["workspace_id"]
-        or (spec.get("work_item") and not spec.get("work_item_entity_id"))
+        or bool(spec.get("work_item")) != bool(spec.get("work_item_entity_id"))
     ):
         outcome.update(execution="conflict", evidence="mismatch")
         return None, None
@@ -417,6 +438,8 @@ def _attempt_and_artifact(
             not project
             or attempt["project_id"] != project.id
             or str(attempt["work_item_entity_id"]) != str(subject)
+            or attempt["work_item_identifier"]
+            != (spec.get("work_item") or f"agent-message-{request['id']}")
         ):
             outcome.update(execution="conflict", evidence="mismatch")
             return None, None
@@ -458,15 +481,8 @@ def _attempt_and_artifact(
         or attempt["artifact_digest"] != payload.get("artifact_digest")
         or artifact.get("prompt_digest") != attempt["prompt_digest"]
         or artifact.get("identity_assurance") != attempt["identity_assurance"]
-        or (
-            attempt["identity_assurance"] != "attested"
-            and payload["recommendation"] != "store_only"
-        )
-        or (payload["verdict"] == "accept" and payload["recommendation"] == "would_request_changes")
-        or (
-            payload["verdict"] == "request_changes"
-            and payload["recommendation"] == "would_adversarial_pass"
-        )
+        or artifact.get("evidence_ref") != attempt.get("evidence_ref")
+        or _recommendation(attempt, payload["verdict"]) != payload["recommendation"]
         or any(
             attempt[k] != outcome[k] or artifact["git"].get(k) != outcome[k]
             for k in ("base_sha", "head_sha")
@@ -476,7 +492,9 @@ def _attempt_and_artifact(
         outcome.update(execution="conflict", evidence="mismatch")
         return attempt_out, None
     outcome.update(
-        evidence="matched", verdict=payload["verdict"], recommendation=payload["recommendation"]
+        evidence="matched",
+        verdict=artifact["result"]["verdict"],
+        recommendation=_recommendation(attempt, artifact["result"]["verdict"]),
     )
     return attempt_out, artifact
 
@@ -513,7 +531,19 @@ def cmd_review_show(args: argparse.Namespace) -> int:
     reply = replies[0] if replies else None
     status = _status(request, reply["id"] if reply else None)
     outcome = _outcome(request, replies)
-    if args.expect_head is not None and args.expect_head != outcome["head_sha"]:
+    if len(replies) > 1:
+        outcome["deliveries"] = [
+            {
+                "id": row["id"],
+                "vm": row["from_vm"],
+                "attempt": messaging.payload_of(row).get("attempt_id"),
+            }
+            for row in replies
+        ]
+    if any(
+        expected is not None and expected.lower() != outcome[f"{side}_sha"]
+        for side, expected in (("head", args.expect_head), ("base", args.expect_base))
+    ):
         return emit_error(
             "VALIDATION_FAILED",
             "This review covers a different revision. Request a review of the intended commit.",
@@ -557,6 +587,11 @@ def cmd_review_show(args: argparse.Namespace) -> int:
         print()
         print(messaging.format_peer_message(reply))
     print(_describe(outcome))
+    for delivery in outcome.get("deliveries", []):
+        print(
+            f"Reply #{delivery['id']} from {delivery['vm']} "
+            + f"(attempt {delivery['attempt'] or 'unavailable'})"
+        )
     if attempt is not None:
         print()
         print(f"Attempt {attempt['attempt_id']}: {attempt['status']}")
@@ -655,6 +690,7 @@ def register_review_parsers(sub: argparse._SubParsersAction) -> None:
 
     show = review_sub.add_parser("show", help="Show a review request, its reply and artifact")
     show.add_argument("id", type=int)
+    show.add_argument("--expect-base", help="Require this full reviewed base SHA")
     show.add_argument("--expect-head", help="Require this full reviewed commit SHA")
     show.add_argument("--json", action="store_true")
     show.set_defaults(func=cmd_review_show)

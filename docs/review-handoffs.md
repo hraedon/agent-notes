@@ -5,7 +5,7 @@ Use the request number from the queue receipt. On the branch you intend to revie
     $head = git rev-parse --verify HEAD
     agent-notes review show 123 --expect-head $head --json
 
-Replace 123 with your request number. A different head returns an error. Also check the project and base revision. Without the option, show describes the original review even if your checkout has moved.
+Replace 123 with your request number. A different head returns an error. Also check the project. Use --expect-base with the full base SHA for a two-sided check. Without the option, show describes the original review even if your checkout has moved.
 
 | Observation | Meaning and next step |
 |---|---|
@@ -24,9 +24,11 @@ The JSON field `outcome` version 1 appears on request, show and individual list 
 
 Use a trusted checkout and a local baseline that represents shared history. The following PowerShell example produces a small record to copy into an existing work item.
 
-    $ref = agent-notes evidence create --project atelier --baseline origin/main --rev HEAD --file review.md --json
+    $ref = agent-notes evidence create --project atelier --baseline refs/remotes/origin/main --rev refs/remotes/origin/main --file review.md --json
     if ($LASTEXITCODE -ne 0) { throw "Hold the handoff and inspect the reference." }
-    $ref | agent-notes evidence verify --project atelier --baseline origin/main --json
+    $ref | agent-notes evidence verify --project atelier --baseline refs/remotes/origin/main --json
+
+The baseline accepts HEAD, a full commit ID or a fully qualified ref. Use the remote-tracking ref in both checkouts for shared work. A local commit ahead of that baseline fails the check. An ambiguous origin/main shorthand is refused.
 
 The receiver must repeat verification in its own checkout with its own trusted baseline. Omit `--project` only when the checkout folder name matches the agreed project slug. The explicit slug is an operator assertion. No project database or network lookup establishes repository ownership. A stale tracking branch or shallow clone can leave a genuine reference unverified.
 

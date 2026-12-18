@@ -22,7 +22,7 @@ def run(args):
             raw = sys.stdin.buffer.read(8193)
             if len(raw) > 8192:
                 raise ValueError("oversize")
-            packet = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+            packet = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
             if not isinstance(packet, dict):
                 raise ValueError("object required")
             result = {
@@ -58,7 +58,9 @@ def register_evidence_parsers(sub: argparse._SubParsersAction):
         ("verify", "Read a reference from stdin"),
     ]:
         parser = actions.add_parser(name, help=help_text)
-        parser.add_argument("--baseline", required=True, help="Trusted local branch or commit")
+        parser.add_argument(
+            "--baseline", required=True, help="Trusted HEAD, full ref or full commit ID"
+        )
         parser.add_argument(
             "--project", help="Expected project slug (default checkout directory name)"
         )

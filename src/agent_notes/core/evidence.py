@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
+from typing import BinaryIO
 
 
 class EvidenceError(ValueError):
@@ -14,7 +15,17 @@ class EvidenceError(ValueError):
         self.reason = reason
 
 
-def git(*args: str, optional: bool = False) -> str:
+def _git_exe() -> str:
+    """Use an explicit PATH installation even on Windows. Never search the checkout."""
+    name = "git.exe" if os.name == "nt" else "git"
+    for directory in os.get_exec_path():
+        candidate = Path(directory.strip('"')) / name
+        if candidate.is_absolute() and candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    raise EvidenceError("unavailable", "Install Git on an absolute PATH entry.")
+
+
+def git(*args: str, optional: bool = False, output: BinaryIO | None = None) -> str:
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     env.update(
         GIT_NO_LAZY_FETCH="1",
@@ -24,7 +35,13 @@ def git(*args: str, optional: bool = False) -> str:
         GIT_ALLOW_PROTOCOL="",
     )
     try:
-        result = subprocess.run(["git", *args], env=env, capture_output=True, timeout=10)
+        result = subprocess.run(
+            [_git_exe(), "-c", "core.warnAmbiguousRefs=true", *args],
+            env=env,
+            stdout=output if output is not None else subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=10,
+        )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise EvidenceError(
             "unavailable", "Cannot inspect this checkout. Check Git and the repository."
@@ -33,7 +50,15 @@ def git(*args: str, optional: bool = False) -> str:
         raise EvidenceError(
             "unavailable", "Cannot read the required Git history. Check the local checkout."
         )
-    return "" if result.returncode else result.stdout.decode("utf-8").rstrip("\n")
+    if not result.returncode and args[0] == "rev-parse" and result.stderr:
+        raise EvidenceError(
+            "ambiguous_revision", "Git warned about this revision. Use a full commit ID."
+        )
+    return (
+        ""
+        if result.returncode or output is not None
+        else result.stdout.decode("utf-8").rstrip("\n")
+    )
 
 
 def resolve(ref: str) -> str:
@@ -47,12 +72,40 @@ def resolve(ref: str) -> str:
     return oid
 
 
+def trusted_baseline(ref: str) -> str:
+    """A local policy choice. Never let a tag shadow a tracking branch."""
+    if ref == "HEAD":
+        return resolve(ref)
+    if re.fullmatch(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", ref):
+        oid = resolve(ref)
+        if oid != ref.lower():
+            raise EvidenceError("invalid", "The baseline must be a commit.")
+        return oid
+    if ref.startswith("origin/"):
+        # Compatibility with the first published recipe. Explicitly name the
+        # tracking ref, even when it only exists under a different namespace.
+        if any(
+            git("show-ref", "--verify", "--hash", prefix + ref, optional=True)
+            for prefix in ("refs/heads/", "refs/tags/")
+        ):
+            raise EvidenceError("ambiguous_revision", "Use refs/remotes/origin/... explicitly.")
+        ref = "refs/remotes/" + ref
+    if not ref.startswith(("refs/remotes/", "refs/heads/", "refs/tags/")) or len(ref) > 256:
+        raise EvidenceError("invalid", "Choose HEAD, a full commit ID or a fully qualified ref.")
+    oid = git("show-ref", "--verify", "--hash", ref, optional=True)
+    if not oid:
+        raise EvidenceError(
+            "missing_revision", "The named baseline is absent. Check the local ref."
+        )
+    return resolve(oid)
+
+
 def reference(
     baseline: str, project: str | None, *, rev: str = "", path: str = "", packet: dict | None = None
 ) -> dict:
     root = Path(git("rev-parse", "--show-toplevel"))
     project = project or root.name
-    anchor = resolve(baseline)
+    anchor = trusted_baseline(baseline)
     if packet is not None:
         if (
             not isinstance(packet, dict)
@@ -97,6 +150,27 @@ def reference(
         raise EvidenceError(
             "mismatch", "Contents differ. Hold the handoff and request a corrected reference."
         )
-    if git("cat-file", "-t", blob, optional=True) != "blob":
-        raise EvidenceError("unavailable", "File contents are not available in this checkout.")
+    # Reading only the object header can succeed for a truncated blob. Stream
+    # binary content through Git's own object hash, without checkout filters.
+    _verify_blob(blob)
     return dict(version=1, project=project, commit=oid, path=path, blob=blob)
+
+
+def _verify_blob(blob: str) -> None:
+    import hashlib
+    import tempfile
+
+    size = git("cat-file", "-s", blob, optional=True)
+    if not size.isdecimal():
+        raise EvidenceError("unavailable", "File contents are not available in this checkout.")
+    digest = hashlib.sha256() if len(blob) == 64 else hashlib.sha1(usedforsecurity=False)
+    digest.update(f"blob {size}\0".encode())
+    with tempfile.TemporaryFile() as buf:
+        git("cat-file", "blob", blob, output=buf)
+        buf.seek(0)
+        while data := buf.read(1 << 20):
+            digest.update(data)
+    if digest.hexdigest() != blob:
+        raise EvidenceError(
+            "mismatch", "The local file failed its content check. Restore a clean copy."
+        )

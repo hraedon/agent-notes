@@ -478,6 +478,16 @@ def test_work_item_review_binds_the_item_and_applies_with_attempt(ws, vm, projec
     payload = reply["payload"]
     assert payload["status"] == "ok", reply["body"]
     assert payload["work_item"] == "RJ-1"
+    from agent_notes.cli.review import _attempt_and_artifact, _outcome
+
+    outcome = _outcome(req, [reply])
+    _attempt_and_artifact(req, reply, outcome)
+    assert outcome["evidence"] == "matched" and outcome["verdict"] == "accept"
+    for change in ({"work_item_entity_id": "d" * 64}, {"work_item": "other"}):
+        wrong = dict(req, payload=dict(req["payload"], **change))
+        outcome = _outcome(wrong, [reply])
+        assert _attempt_and_artifact(wrong, reply, outcome) == (None, None)
+        assert outcome["execution"] == "conflict" and outcome["verdict"] is None
     assert f"work-item review pass RJ-1 --attempt {payload['attempt_id']}" in reply["body"]
     assert runner.prompt.startswith("Perform an adversarial code review for this work item.")
     assert "Work item: RJ-1" in runner.prompt
@@ -648,3 +658,44 @@ def test_malformed_work_item_is_refused(ws, vm, project, repos, payload):
         runner_factory=lambda model, env: FakeRunner(),
     )
     assert reply.payload["error_code"] == rj.REQUEST_INVALID
+
+
+def test_bound_recommendation():
+    from agent_notes.cli.review import _recommendation
+
+    row = dict(
+        work_item_entity_id="brief:agent-message-1",
+        identity_assurance="attested",
+        evidence_ref="attestation",
+    )
+    assert _recommendation(row, "accept") == "store_only"
+    row["work_item_entity_id"] = "1" * 64
+    assert _recommendation(row, "accept") == "would_adversarial_pass"
+    assert _recommendation(row, "request_changes") == "would_request_changes"
+    for assurance in ("asserted", "degraded"):
+        assert _recommendation(dict(row, identity_assurance=assurance), "accept") == "store_only"
+
+
+def test_show_reads_bound_attempt_and_filters_workspace(
+    ws, vm, project, repos, capsys, monkeypatch
+):
+    import argparse
+    import json
+    from types import SimpleNamespace
+
+    from agent_notes.cli import review
+
+    repos.push()
+    req, _ = _request(ws, vm, project, repos)
+    _run(vm, FakeRunner())
+    args = argparse.Namespace(
+        id=req["id"], json=True, expect_head=repos.head, expect_base=repos.base
+    )
+    monkeypatch.setattr(review, "resolve_caller", lambda *a, **kw: SimpleNamespace(workspace_id=ws))
+    assert review.cmd_review_show(args) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["outcome"]["evidence"] == "matched"
+    assert shown["artifact"]["result"]["verdict"] == shown["outcome"]["verdict"] == "accept"
+    monkeypatch.setattr(review, "resolve_caller", lambda *a, **kw: SimpleNamespace(workspace_id=-1))
+    assert review.cmd_review_show(args) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "NOT_FOUND"
