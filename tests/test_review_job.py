@@ -7,6 +7,7 @@ real git, fake reviewer.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import uuid
@@ -555,6 +556,41 @@ def test_show_checks_the_recorded_recommendation_and_keeps_legacy_findings(
         assert result["reply"]["payload"]["recommendation"] == expected
 
 
+@pytest.mark.parametrize(
+    ("brief", "expected"),
+    [
+        ("value must become 2", "matches the request"),
+        ("value must become 3", "Hold this review"),
+        ("", "Hold this review"),
+    ],
+)
+def test_show_compares_dispatch_requirements_without_changing_the_journal(
+    ws, vm, project, repos, act_as, capsys, brief, expected
+):
+    import argparse
+
+    from agent_notes.cli.review import register_review_parsers
+
+    act_as("agent:codex", GPT)
+    wi = _in_review(ws, project, "RJ-79")
+    repos.push()
+    req = _work_item_request(ws, vm, project, repos, wi, brief=brief, dispatch_text_sha256="0" * 64)
+    _run(vm, FakeRunner(model=CLAUDE))
+    result = _review_cli(capsys, "show", str(req["id"]))
+    assert result["outcome"]["evidence"] == "matched"
+    assert result["outcome"]["verdict"] == "accept"
+    assert result["artifact"]["dispatch_text_sha256"] != "0" * 64
+    parser = argparse.ArgumentParser()
+    register_review_parsers(parser.add_subparsers(dest="command"))
+    args = parser.parse_args(["review", "show", str(req["id"])])
+    assert args.func(args) == 0
+    output = capsys.readouterr().out
+    assert expected in output
+    assert ("Verdict: accept" in output) == (expected == "matches the request")
+    assert "value must become" not in output
+    assert _attempt_row(result["attempt"]["attempt_id"])["status"] == "result_validated"
+
+
 def test_work_item_review_binds_the_item_and_applies_with_attempt(
     ws, vm, project, repos, act_as, capsys
 ):
@@ -589,6 +625,10 @@ def test_work_item_review_binds_the_item_and_applies_with_attempt(
     assert runner.prompt.startswith("Perform an adversarial code review for this work item.")
     assert "Work item: RJ-1" in runner.prompt
     assert "value must become 2" in runner.prompt
+    # The queued brief is "captured at request time". The worker reviewed the live body.
+    checked = _review_cli(capsys, "show", str(req["id"]))
+    rendered = b'{"brief":"value must become 2","title":"RJ-1: Bump the value"}'
+    assert checked["artifact"]["dispatch_text_sha256"] == hashlib.sha256(rendered).hexdigest()
     attempt = _attempt_row(payload["attempt_id"])
     assert attempt["work_item_entity_id"] == wi["entity_id"]
     assert attempt["work_item_identifier"] == "RJ-1"

@@ -24,12 +24,36 @@ Replace 123 with your request number. A different head returns an error. Also ch
 
 When you receive a review, use the request number, project and both commit IDs together. A newer dispatcher also stores the request number inside the review itself. A work-item review from an older worker may match both commits yet lack that number. You can read its findings, but you cannot establish which request produced them. Briefs already carry the request number in the subject. A disagreement about the work item, model, target or stored result is a reason to pause. Keep both receipts when reporting a disagreement.
 
+### Did the worker see the same requirements?
+
+A work item can change while a request waits. The worker reads it again before sending it to the reviewer. A match with the journal establishes which review came back. Check the requirements separately. The text view of `review show` reports this comparison on matching work-item reviews. This view still displays the findings when the comparison is missing or fails. It withholds the verdict line in those cases. The command only looks up records.
+
+- If the texts match, check for later edits before using the review.
+- If they differ, hold the result for the original request. A sender trims whitespace from the combined title and shortens titles over 200 characters and bodies over 16 KiB. Even trailing whitespace alone can make a difference. Check the full work item at review time against what you intended before deciding whether a new review is necessary.
+- If the worker omitted this check, compare the original and historical requirements by hand. There is no evidence of agreement in the missing field.
+
+A newer worker adds `artifact.dispatch_text_sha256` only to message-backed work-item reviews. The worker hashes the full title prefixed with the identifier and a colon and space, and the full body exactly as used to assemble the prompt. The worker's calculation preserves Unicode, whitespace and line endings before any sender-side display limits. The digest is an assertion by the worker. This adds no second copy of the text. Treat the digest as private too. It can disclose matches to guessed requirements.
+
 For scripts, compare the response from **show** against the agreed scope.
 
 - Require `outcome.version == 1`. Match `outcome.request_id`, `outcome.target`, `outcome.base_sha` and `outcome.head_sha`.
 - Check `request.payload.project` and `request.payload.work_item` or `request.payload.brief`. A worker reads the live work item's title and body at dispatch. Check for changes in scope.
 - Check `attempt.model_identity` and `attempt.reported_model_identity`. A null `request.payload.model` lets the worker choose its default. Hold a result if required information is missing or unexpected.
 - Require `outcome.execution == "succeeded"`, `outcome.evidence == "matched"` and an explicit `outcome.verdict`.
+
+After the checks above, compare the stored digest with the **original private submission**, using both of its queued fields. The following Python expression assumes `submission` and `shown` are the decoded JSON documents for that same work-item request. A missing, malformed or different value calls for inspection. A standalone brief has its own subject checks and does not carry this field.
+
+```python
+import hashlib
+import json
+
+fields = submission["request"]["payload"]
+pair = {"title": fields["title"], "brief": fields["brief"]}
+data = json.dumps(pair, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+expected = hashlib.sha256(data).hexdigest()
+if shown["artifact"].get("dispatch_text_sha256") != expected:
+    raise ValueError("Check the original and historical requirements before relying on this review")
+```
 
 Checking the exit code, reading the message or taking an older verdict from the raw artifact can mistake a successful lookup for agreement. A matched result can still request changes.
 

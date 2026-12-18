@@ -50,6 +50,8 @@ Numbered to extend Plan 003 (which reserved 39–48). 49–60 reserved for Plan 
 
 52. **CLI outputs are stable, machine-parseable, human-readable.** Default human-friendly tabular; `--json` for skill consumption. Exit codes: 0 success, 2 not-found, 3 not-configured, 4 conflict, 1 anything else. Reason: skills will shell out and parse output; an unstable surface burns trust.
 
+    **Review lookup clarification.** A matching journal entry identifies a review of a revision. The worker reads the work item again at dispatch. A separate comparison in the text view checks the title and body at dispatch against the queued text. The optional artifact field leaves the version 1 outcome and existing transition rules intact. See [review handoffs](../docs/review-handoffs.md#did-the-worker-see-the-same-requirements).
+
 53. **Judgment lives in skill prose.** "When to file a breadcrumb," "what makes a memory worth recording," "how to title a finding" — all moves into the skill Markdown. The CLI is dumb storage/retrieval; it never refuses input on judgment grounds (only on schema grounds: missing required field, unknown project, etc.). Reason: the prior MCP tool descriptions tried to carry both schema and policy; only one of those is enforced by the runtime, and the other was duplicating with skill prose anyway.
 
 54. **Skills are committed to this repo under `skills/` and installed by an `agent-notes install-skills [--target claude|opencode]` subcommand.** Reason: skills are part of the product, not a side artifact. Versioned alongside the CLI they wrap. Install command symlinks or copies into `~/.claude/skills/` / opencode's skill path.

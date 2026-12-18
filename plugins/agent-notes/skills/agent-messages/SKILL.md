@@ -74,6 +74,9 @@ receipt, a reply or a zero exit does not establish approval. Use
 `agent-notes review show ID --expect-base MERGE_BASE --expect-head HEAD_SHA --json`
 with the full commit IDs. Confirm request, project, subject, worker and model.
 Require outcome version 1, execution `succeeded`, evidence `matched` and an
-explicit verdict. Hold on missing fields or conflicts. Treat a `store_only`
-recommendation as advice. A separate authorized work-item transition
-requires a reason and its own eligibility checks.
+explicit verdict. For a work item, check `artifact.dispatch_text_sha256`
+against the original submission as described in
+`agent_notes/docs/review-handoffs.md`. Resolve differences or missing
+evidence using item history. Check for later edits. Hold on uncertainty.
+Treat a `store_only` recommendation as advice. A separate authorized
+work-item transition requires a reason and its own eligibility checks.

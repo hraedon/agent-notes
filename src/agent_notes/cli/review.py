@@ -399,7 +399,7 @@ def _describe(outcome: dict, *, inspected: bool = False) -> str:
             else "Any change requires a separate eligibility check."
         )
         return (
-            f"Review evidence matched. {recommendation} "
+            f"Review evidence matched the journal for this request. {recommendation} "
             "This lookup does not change work-item state."
         )
     if outcome["delivery"] != "replied":
@@ -581,6 +581,25 @@ def _attempt_and_artifact(
     return attempt_out, artifact
 
 
+def _requirements_match(payload: dict, artifact: dict) -> bool | None:
+    """Compare the full work item at dispatch with the possibly shortened request."""
+    from agent_notes.core.work_item._delegated_review import (
+        DelegatedReviewError,
+        review_text_digest,
+    )
+
+    if "dispatch_text_sha256" not in artifact:
+        return None
+    title, body = payload.get("title"), payload.get("brief")
+    if not isinstance(title, str) or not isinstance(body, str):
+        return False
+    try:
+        expected = review_text_digest(title, body)
+    except DelegatedReviewError:
+        return False
+    return bool(artifact["dispatch_text_sha256"] == expected)
+
+
 def _print_artifact(artifact: dict, *, verified: bool = True) -> None:
     result = artifact.get("result") or {}
     if verified:
@@ -672,6 +691,26 @@ def cmd_review_show(args: argparse.Namespace) -> int:
     # A raw reply can suggest a work-item transition even when the
     # journal contradicts it. Preserve that peer content in JSON only.
     print(_describe(outcome, inspected=True))
+    verified = outcome["evidence"] == "matched"
+    if artifact is not None and payload.get("work_item") and verified:
+        text_match = _requirements_match(payload, artifact)
+        verified = text_match is True
+        if text_match:
+            print(
+                "The work-item text sent to the reviewer matches the request. "
+                "Check for later edits before using this review."
+            )
+        elif text_match is None:
+            print(
+                "This worker did not record which requirements it read. Check the original "
+                "request and the work item at review time before relying on the findings."
+            )
+        else:
+            print(
+                "Hold this review for the original request. The worker rereads the work item. "
+                "Its text may have changed or the sender may have shortened it. Compare the "
+                "full title and body at review time with the intended requirements."
+            )
     if outcome.get("deliveries"):
         # The store assigns the message ID. Claimed worker names and attempt
         # labels come from peers and may contain arbitrary text.
@@ -683,7 +722,7 @@ def cmd_review_show(args: argparse.Namespace) -> int:
         print()
         if outcome["evidence"] != "matched":
             print("Historical findings only. The stored review is unverified.")
-        _print_artifact(artifact, verified=outcome["evidence"] == "matched")
+        _print_artifact(artifact, verified=verified)
     return EXIT_SUCCESS
 
 
@@ -793,7 +832,9 @@ def register_review_parsers(sub: argparse._SubParsersAction) -> None:
         ),
         epilog=(
             "For scripts, check outcome.evidence and outcome.verdict in the JSON. "
-            "Exit zero means the lookup worked. See agent_notes/docs/review-handoffs.md "
+            "For work items, also compare artifact.dispatch_text_sha256 with the original "
+            "request and check for later edits. Exit zero means the lookup worked. "
+            "See agent_notes/docs/review-handoffs.md "
             "in the installed package."
         ),
     )

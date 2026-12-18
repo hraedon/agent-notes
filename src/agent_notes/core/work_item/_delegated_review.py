@@ -218,6 +218,7 @@ class ReviewArtifact:
     identity_assurance: IdentityAssurance
     evidence_ref: str | None
     source_message_id: int | None = None
+    dispatch_text_sha256: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         git: dict[str, Any] = {
@@ -243,6 +244,11 @@ class ReviewArtifact:
             **(
                 {"source_message_id": self.source_message_id}
                 if self.source_message_id is not None
+                else {}
+            ),
+            **(
+                {"dispatch_text_sha256": self.dispatch_text_sha256}
+                if self.dispatch_text_sha256 is not None
                 else {}
             ),
             "result": self.result.to_dict(),
@@ -287,6 +293,7 @@ class PreparedReview:
     target: ResolvedGitTarget
     prompt: str
     prompt_digest: str
+    dispatch_text_sha256: str | None = None
 
 
 _RESULT_KEYS = frozenset(
@@ -317,6 +324,11 @@ def _canonical_json(value: Any) -> bytes:
         raise DelegatedReviewError(
             ReviewErrorCode.OUTPUT_INVALID, "value is not canonical JSON"
         ) from exc
+
+
+def review_text_digest(title: str, brief: str) -> str:
+    """Fingerprint the two request fields without storing the requirements again."""
+    return hashlib.sha256(_canonical_json({"title": title, "brief": brief})).hexdigest()
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -615,7 +627,21 @@ def prepare_review(request: ReviewRequest) -> PreparedReview:
         raise DelegatedReviewError(ReviewErrorCode.GIT_TARGET_INVALID, str(exc)) from exc
     prompt = render_review_prompt(request, target)
     prompt_digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-    return PreparedReview(target=target, prompt=prompt, prompt_digest=prompt_digest)
+    dispatch_text = None
+    if (
+        request.subject_kind is ReviewSubjectKind.WORK_ITEM
+        and request.source_message_id is not None
+    ):
+        # Same title convention as the sender, using the full fields just rendered.
+        dispatch_text = review_text_digest(
+            f"{request.work_item_identifier}: {request.work_item_title}", request.work_item_body
+        )
+    return PreparedReview(
+        target=target,
+        prompt=prompt,
+        prompt_digest=prompt_digest,
+        dispatch_text_sha256=dispatch_text,
+    )
 
 
 def evaluate_prepared_review(
@@ -669,6 +695,7 @@ def evaluate_prepared_review(
         identity_assurance=request.identity_assurance,
         evidence_ref=request.evidence_ref,
         source_message_id=request.source_message_id,
+        dispatch_text_sha256=prepared.dispatch_text_sha256,
     )
     artifact.canonical_bytes()
 
