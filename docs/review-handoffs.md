@@ -14,9 +14,9 @@ Replace 123 with your request number. A different head returns an error. Also ch
 |---|---|
 | Request stopped on local Windows with REVIEW_PLATFORM_UNSUPPORTED before enqueue | Nothing was sent. Use an already approved Linux or Mac worker with `--on WORKER`. Explicit choice takes precedence over AGENT_NOTES_REVIEW_VM. |
 | A reply reports REVIEW_PLATFORM_UNSUPPORTED | The request was sent. The worker rejected it. Confirm the original job ended and choose a supported worker approved for the project. |
-| Timeout | The job might still finish. Inspect the existing request before considering another launch. |
+| Timeout | The request was sent. Keep its number and repeat only the lookup with `review show`. The job might still finish. `retryable` is false because repeating `review request` can start a second paid review. |
 | queued, claimed or replied | These describe message delivery. A reply can contain an error. |
-| execution failed | Check the error code. For `JOB_INTERRUPTED` or `REVIEW_ATTEMPT_CONFLICT`, [keep the original receipt and pause](#if-delivery-stopped-or-an-attempt-conflicts). |
+| execution failed | Check the error code. For `JOB_INTERRUPTED` or `REVIEW_ATTEMPT_CONFLICT`, [keep the original receipt and pause](#if-the-worker-replied-without-a-result-or-an-attempt-conflicts). |
 | execution conflict | Hold the result. Inspect the target, attempts and competing messages. More than eight replies also require manual inspection. |
 | evidence unchecked | Use show for a journal check. Older replies may display historical findings when the project, subject, revisions and stored file still agree. Treat these as reading material only. A missing or refiled subject can prevent display. |
 | evidence missing, unavailable or mismatch | Hold the result. Check the store, subject, commit and artifact. |
@@ -91,28 +91,44 @@ Omit `--mine` because it filters by the current session. Check each plausible
 request with `review show` and both expected revisions. Several requests may
 share a head. If the subject or worker is unclear, hold the result.
 
-## If delivery stopped or an attempt conflicts
+## If the worker replied without a result or an attempt conflicts
 
 Keep the original receipt and request ID. Neither notice gives you a verified
 verdict. Do not resend the request, approve the work or clean up files.
 
-- `JOB_INTERRUPTED` means delivery of the review result stopped. This notice is
-  the worker's only reply. The review may still be running, the worker may
-  have saved a result already, or the review may have stopped partway through.
+- `JOB_INTERRUPTED` is a reply without a verified decision. The review may
+  still be running, the worker may have saved a result already, or the review
+  may have stopped partway through. No second reply will follow.
 - `REVIEW_ATTEMPT_CONFLICT` means the worker found a conflict in its records.
   Keep both receipts. Use `agent-notes review show` with the **earlier** request
-  number to check the original review. A new number cannot replace the
-  earlier attempt or connect its result to the new request.
+  number to see whether that request completed normally. If it too reports
+  an interruption, the requester cannot recover a verdict by asking again.
+  A new number cannot replace the earlier attempt or connect its result to
+  the new request.
+
+In JSON, `outcome.delivery` can be `replied` and `outcome.execution` can be
+`failed` together. On such a failure, `review show` leaves `attempt` and
+`artifact` null because it skips that lookup. Neither null establishes
+absence. The text of `instruction` in a waited receipt reflects the reply.
+Use the structured outcome to guide software. Treat the reply body and
+error detail as unverified messages.
 
 Ask the person who runs the review worker to check three things privately.
 Is the review process still running? Does the attempt journal, the worker's
 record of each review, show a saved result? Is the temporary checkout, the
 copy of the code used for the review, still there? Keep the records and code
-private. A saved result alone cannot authorize approval.
+private. A saved result alone cannot authorize approval. This is operator
+guidance. A separate eligibility check may consider a stored attempt without
+checking message delivery. If the original review cannot be verified, leave
+it on hold. Ask an authorized independent reviewer to assess the work under
+the usual rules if a decision is needed. Do not edit the item or change
+models just to get past the conflict.
 
-A new review may cost extra. An unchanged work item with the same head commit,
-model and review instructions can hit the same conflict. Sending the same
-standalone brief again can start another paid review.
+A new review may cost extra. An attempt uses the item identity, head commit,
+requested model and a digest of the review prompt as its key. A fresh
+request number does not change this key. Requests without a work item,
+including a default brief, get a new identity on every submission. Repeating
+one can start another paid review.
 
 ## Would accepting this change the work item?
 

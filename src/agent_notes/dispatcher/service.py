@@ -297,7 +297,10 @@ class Dispatcher:
             if row["id"] in busy:
                 continue
             reply = failure_reply(
-                row, JOB_INTERRUPTED, f"the dispatcher on {self.vm} stopped before finishing"
+                row,
+                JOB_INTERRUPTED,
+                f"The dispatcher on {self.vm} found no reply. Work may still be running or "
+                "a result may already be saved. Keep the original request. Do not resend.",
             )
             if post_reply(row, reply, self.ctx, attempts=1):
                 answered += 1

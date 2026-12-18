@@ -252,7 +252,7 @@ def cmd_review_request(args: argparse.Namespace) -> int:
                     "base": {"ref": args.base, "sha": base_sha},
                     "head": {"ref": args.head, "sha": head_sha, "pushed": pushed},
                     "session": caller.key,
-                    "instruction": INSTRUCTION,
+                    "instruction": INSTRUCTION if reply is None else _describe(outcome),
                     "reply": reply,
                     "warnings": warnings,
                     "outcome": outcome,
@@ -289,11 +289,12 @@ def cmd_review_request(args: argparse.Namespace) -> int:
     if reply is None:
         return emit_error(
             "AWAIT_TIMEOUT",
-            f"request #{msg['id']} has no reply after {args.wait:g}s; "
-            f"check later with `agent-notes review show {msg['id']}`",
+            f"Request #{msg['id']} was sent but has no reply after {args.wait:g}s. "
+            f"Do not resend. Check later with `agent-notes review show {msg['id']}`.",
             use_json=use_json,
             detail={"request_id": msg["id"]},
-            retryable=True,
+            # Repeating the request could start a second paid job. Retry only the lookup.
+            retryable=False,
             exit_code=EXIT_TIMEOUT,
         )
     return EXIT_SUCCESS
@@ -391,13 +392,13 @@ def _describe(outcome: dict, *, inspected: bool = False) -> str:
         code = outcome["error_code"]
         if code in ("JOB_INTERRUPTED", "REVIEW_ATTEMPT_CONFLICT"):
             notice = (
-                "JOB_INTERRUPTED. Result delivery stopped. The worker won't send a second reply."
+                "JOB_INTERRUPTED. The worker replied without a result. No second reply will follow."
                 if code == "JOB_INTERRUPTED"
-                else "REVIEW_ATTEMPT_CONFLICT. Check the earlier request for this review."
+                else "REVIEW_ATTEMPT_CONFLICT. Keep both receipts and find the earlier request."
             )
             return (
-                f"{notice} No verified verdict. The review may still be running or the worker "
-                "may have saved a result. Keep the original receipt and request ID. "
+                f"{notice} No verified verdict. The review may still be running, have stopped "
+                "partway or have a saved result. Keep the original receipt and request ID. "
                 "Ask the worker operator to check the process, attempt journal and temporary "
                 "checkout privately. Do not resend, approve or clean up. A new review may cost "
                 f"extra. Use {show} --json for this request."
@@ -406,7 +407,8 @@ def _describe(outcome: dict, *, inspected: bool = False) -> str:
         if isinstance(code, str) and re.fullmatch(r"REVIEW_[A-Z0-9_]{1,57}", code):
             label = f" Worker error {code}."
         return (
-            f"Review failed.{label} No verified verdict. Check the error before retrying. {details}"
+            f"Review failed.{label} No verified verdict. "
+            f"Check the error and original request. {details}"
         )
     if outcome["execution"] == "conflict":
         return f"Review records disagree. No verified verdict. Hold for inspection. {details}"

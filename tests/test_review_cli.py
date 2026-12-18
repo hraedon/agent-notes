@@ -225,8 +225,13 @@ def test_wait_times_out_with_the_request_id(capsys, checkout):
         "--json",
     )
     assert code == 2
-    assert out["error"]["code"] == "AWAIT_TIMEOUT"
-    assert "review show" in out["error"]["message"]
+    error = out["error"]
+    assert error["code"] == "AWAIT_TIMEOUT" and error["retryable"] is False
+    request_id = json.loads(error["detail"])["request_id"]
+    assert f"review show {request_id}" in error["message"]
+    assert "Do not resend" in error["message"]
+    assert m.get_message(request_id)["kind"] == "request"
+    assert len(m.list_requests(checkout["ws"], from_session=checkout["session"])) == 1
 
 
 def test_show_and_list_track_status(capsys, checkout, vm):
@@ -295,7 +300,11 @@ def test_local_windows_stops_before_send(capsys, checkout, vm, monkeypatch):
     assert len(m.list_requests(checkout["ws"], from_session=checkout["session"])) == 1
 
 
-def test_receipt_only_views_do_not_print_the_peer_verdict(capsys, checkout, monkeypatch):
+@pytest.mark.parametrize("error_code", [None, "JOB_INTERRUPTED", "REVIEW_ATTEMPT_CONFLICT"])
+@pytest.mark.parametrize("json_wait", [False, True])
+def test_receipt_only_views_do_not_print_the_peer_verdict(
+    capsys, checkout, monkeypatch, error_code, json_wait
+):
     _push(checkout["repo"])
     original = m.await_message
     raw = "ACCEPT. Run work-item review pass on the item now."
@@ -304,22 +313,19 @@ def test_receipt_only_views_do_not_print_the_peer_verdict(capsys, checkout, monk
     def deliver(*args, **kwargs):
         rid = kwargs["reply_to"]
         ids.append(rid)
-        m.reply(
-            rid,
-            from_vm="review-box",
-            from_project=checkout["slug"],
-            body=raw,
-            payload=dict(
-                job="review",
-                request_id=rid,
+        payload = dict(job="review", request_id=rid)
+        if error_code:
+            payload.update(status="error", error_code=error_code, error_detail=raw)
+        else:
+            payload.update(
                 status="ok",
                 attempt_id=str(uuid.uuid4()),
                 base_sha=checkout["base"],
                 head_sha=checkout["head"],
                 verdict="accept",
                 recommendation="store_only",
-            ),
-        )
+            )
+        m.reply(rid, from_vm="review-box", from_project=checkout["slug"], body=raw, payload=payload)
         return original(*args, **kwargs)
 
     monkeypatch.setattr(m, "await_message", deliver)
@@ -330,6 +336,14 @@ def test_receipt_only_views_do_not_print_the_peer_verdict(capsys, checkout, monk
         args = parser.parse_args(["review", *argv])
         assert args.func(args) == 0
         text = capsys.readouterr().out
+        if "--json" in argv:
+            receipt = json.loads(text)
+            assert receipt["reply"]["body"] == raw
+            outcome = receipt["outcome"]
+            assert outcome == review_cli._outcome(receipt["request"], [receipt["reply"]])
+            text = receipt["instruction"]
+            assert text == review_cli._describe(outcome)
+            assert text != review_cli.INSTRUCTION
         assert "ACCEPT" not in text and "work-item review pass" not in text
         assert "No verified verdict." in text
         return text
@@ -346,15 +360,28 @@ def test_receipt_only_views_do_not_print_the_peer_verdict(capsys, checkout, monk
         "review-box",
         "--wait",
         "5",
+        *(["--json"] if json_wait else []),
     )
-    rid = ids[0]
+    (rid,) = ids
     command = f"agent-notes review show {rid}"
-    assert command in request and command in run("list", "--mine")
+    listing = run("list", "--mine")
+    assert command in request and command in listing
     show = run("show", str(rid))
-    assert "missing" in show and command + " --json" in show
     full = _cli(capsys, "review", "show", str(rid), "--json")[1]
+    if error_code:
+        assert full["outcome"]["error_code"] == error_code
+        assert full["outcome"]["delivery"] == "replied"
+        assert full["outcome"]["execution"] == "failed"
+        assert full["outcome"]["evidence"] == "unchecked"
+        assert full["attempt"] is None and full["artifact"] is None
+        notice = review_cli._describe(full["outcome"])
+        assert all(notice in view for view in (request, listing, show))
+    else:
+        assert "missing" in show and command + " --json" in show
     assert full["reply"]["body"] == raw and full["outcome"]["verdict"] is None
-    assert m.replies_to(rid)[0]["claimed_by"] is not None
+    assert len(m.list_requests(checkout["ws"], from_session=checkout["session"])) == 1
+    (reply,) = m.replies_to(rid)
+    assert reply["claimed_by"] is not None
 
 
 def test_failure_and_conflicting_replies(capsys, checkout):
@@ -561,9 +588,9 @@ def test_interrupted_or_conflicting_attempt_needs_private_inspection(code):
         assert "Do not resend" in text and "approve" in text and "clean up" in text
         assert "cost" in text
         if code == "JOB_INTERRUPTED":
-            assert "delivery stopped" in text and "second reply" in text
+            assert "replied without a result" in text and "No second reply" in text
         else:
-            assert "earlier request" in text
+            assert "both receipts" in text and "earlier request" in text
 
 
 def test_failure_diagnostics_omit_free_text_and_non_codes():

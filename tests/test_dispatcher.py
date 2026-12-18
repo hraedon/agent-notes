@@ -493,13 +493,27 @@ def test_at_most_two_jobs_run_at_once(ws, vm):
         _reply_to(req["id"])
 
 
-def test_interrupted_requests_are_answered_at_startup(ws, vm):
+@pytest.mark.parametrize("job", ["echo", "review"])
+def test_interrupted_requests_are_answered_at_startup(ws, vm, job):
     requester = _session(ws, "req-vm")
-    req = _request(ws, vm, requester)
+    req = _request(ws, vm, requester, job=job)
     assert m.claim_requests(vm, claimer=f"{vm}/dispatcher")
-    Dispatcher(vm=vm, waker=None, handlers={"echo": lambda r, c: None}).run_once()
+    seen = []
+
+    def handler(request, ctx):
+        seen.append(request["id"])
+        return dj.JobReply(body="unexpected second run")
+
+    dispatcher = Dispatcher(vm=vm, waker=None, handlers={job: handler})
+    dispatcher.run_once()
+    dispatcher.run_once()
+    assert seen == []
     reply = _reply_to(req["id"])
     assert reply["payload"]["error_code"] == dj.JOB_INTERRUPTED
+    detail = reply["payload"]["error_detail"]
+    assert detail in reply["body"] and f"dispatcher on {vm} found no reply" in detail
+    assert "may still be running" in detail and "may already be saved" in detail
+    assert "Keep the original request" in detail and "Do not resend" in detail
 
 
 # ---------------------------------------------------------------------------
