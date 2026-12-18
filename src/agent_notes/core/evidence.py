@@ -6,7 +6,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import BinaryIO
+from typing import IO
 
 
 class EvidenceError(ValueError):
@@ -25,7 +25,7 @@ def _git_exe() -> str:
     raise EvidenceError("unavailable", "Install Git on an absolute PATH entry.")
 
 
-def git(*args: str, optional: bool = False, output: BinaryIO | None = None) -> str:
+def git(*args: str, optional: bool = False, output: IO[bytes] | None = None) -> str:
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     env.update(
         GIT_NO_LAZY_FETCH="1",
