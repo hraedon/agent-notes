@@ -294,6 +294,39 @@ def test_failure_and_conflicting_replies(capsys, checkout):
         assert all(r["claimed_by"] is None for r in m.replies_to(rid))
 
 
+@pytest.mark.parametrize("field", ["work_item", "model", "reported_model"])
+def test_list_and_show_detect_disagreement_about_subject_or_model(capsys, checkout, field):
+    _push(checkout["repo"])
+    _, out = _request(capsys, "--on", "review-box", "--json")
+    rid = out["request_id"]
+    original = dict(
+        job="review",
+        request_id=rid,
+        status="ok",
+        attempt_id=str(uuid.uuid4()),
+        base_sha=checkout["base"],
+        head_sha=checkout["head"],
+        verdict="accept",
+        recommendation="store_only",
+        model="example-v1",
+        reported_model="example-v1",
+    )
+    for payload in (original, dict(original, **{field: "other"})):
+        m.reply(
+            rid,
+            from_vm="review-box",
+            from_project=checkout["slug"],
+            body="private",
+            payload=payload,
+        )
+    shown = _cli(capsys, "review", "show", str(rid), "--json")[1]["outcome"]
+    listing = _cli(capsys, "review", "list", "--mine", "--json")[1]["requests"][0]
+    assert len(shown.pop("deliveries")) == 2
+    assert shown["execution"] == "conflict" and shown["evidence"] == "mismatch"
+    assert listing["outcome"] == shown
+    assert "private" not in json.dumps(listing)
+
+
 def test_late_delivery_and_unavailable_journal(capsys, checkout, monkeypatch):
     import psycopg
 

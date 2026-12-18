@@ -1,5 +1,7 @@
 # Can I use this review?
 
+The request receipt tells you a job entered the queue. To find out how it ended, look it up and check which version of your work the reviewer saw. The steps here only read information. Applying a review or sharing a file is a separate choice.
+
 Use the request number from the queue receipt. On the branch you intend to review, run the following in PowerShell.
 
     $head = git rev-parse --verify HEAD
@@ -17,6 +19,10 @@ Replace 123 with your request number. A different head returns an error. Also ch
 | evidence unchecked | Use show for a journal check. Older replies may display historical findings when the project, subject, revisions and stored file still agree. Treat these as reading material only. A missing or refiled subject can prevent display. |
 | evidence missing, unavailable or mismatch | Hold the result. Check the store, subject, commit and artifact. |
 | evidence matched | Read the verdict and recommendation. A store_only recommendation records findings only. Any transition is a separate command with its own eligibility and independence checks. A change request still needs attention. |
+
+When you receive a review, use the request number, project and both commit IDs together. A newer dispatcher also stores the request number inside the review itself. A work-item review from an older worker may match both commits yet lack that number. You can read its findings, but you cannot establish which request produced them. Briefs already carry the request number in the subject. A disagreement about the work item, model, target or stored result is a reason to pause. Keep both receipts when reporting a disagreement.
+
+For scripts, examine `outcome` from **show**. Require the expected project and commits, `execution == "succeeded"`, `evidence == "matched"` and an explicit verdict. Checking the exit code, reading the message or taking an older verdict from the raw artifact can mistake a successful lookup for agreement. A matched result can still request changes.
 
 The JSON field `outcome` version 1 appears on request, show and individual list entries. Older fields including status remain available. A successful command reports a successful lookup or delivery. Only show returns a verified verdict, after comparison with the journal. Existing work-item transitions enforce their own rules. A message body is peer content and cannot grant permission.
 

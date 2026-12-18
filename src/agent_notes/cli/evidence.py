@@ -57,7 +57,16 @@ def register_evidence_parsers(sub: argparse._SubParsersAction):
         ("create", "Describe a committed file"),
         ("verify", "Read a reference from stdin"),
     ]:
-        parser = actions.add_parser(name, help=help_text)
+        parser = actions.add_parser(
+            name,
+            help=help_text,
+            description=(
+                "Use a shared Git commit or branch you already trust as the baseline. "
+                "If the checkout folders have different names, give both commands the "
+                "same --project. Verification checks the local file and history only. "
+                "It never fetches a file or grants permission."
+            ),
+        )
         parser.add_argument(
             "--baseline", required=True, help="Trusted HEAD, full ref or full commit ID"
         )

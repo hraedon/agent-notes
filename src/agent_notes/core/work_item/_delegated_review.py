@@ -135,6 +135,8 @@ class ReviewRequest:
     # journal records the lower of this and the lamport at planning, so a
     # content edit between the read and the plan leaves the attempt stale.
     item_lamport: int | None = None
+    # The dispatcher assigns this from the stored request, never from its payload.
+    source_message_id: int | None = None
 
 
 BRIEF_ENTITY_PREFIX = "brief:"
@@ -215,6 +217,7 @@ class ReviewArtifact:
     prompt_digest: str
     identity_assurance: IdentityAssurance
     evidence_ref: str | None
+    source_message_id: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         git: dict[str, Any] = {
@@ -236,6 +239,12 @@ class ReviewArtifact:
             }
         return {
             "schema_version": ARTIFACT_SCHEMA_VERSION,
+            # Old and non-message reviews retain their exact canonical form.
+            **(
+                {"source_message_id": self.source_message_id}
+                if self.source_message_id is not None
+                else {}
+            ),
             "result": self.result.to_dict(),
             "git": git,
             "runner": {
@@ -659,6 +668,7 @@ def evaluate_prepared_review(
         prompt_digest=prepared.prompt_digest,
         identity_assurance=request.identity_assurance,
         evidence_ref=request.evidence_ref,
+        source_message_id=request.source_message_id,
     )
     artifact.canonical_bytes()
 

@@ -477,6 +477,84 @@ def _reviewed(ws, vm, project, repos, identifier: str) -> tuple[dict, str]:
     return wi, payload["attempt_id"]
 
 
+def test_show_rejects_an_earlier_run_for_the_same_item_and_commits(
+    ws, vm, project, repos, act_as, capsys
+):
+    act_as("agent:codex", GPT)
+    wi = _in_review(ws, project, "RJ-77")
+    repos.push()
+    # Payloads cannot choose what the dispatcher binds into the stored artifact.
+    first = _work_item_request(ws, vm, project, repos, wi, source_message_id=42)
+    _run(vm, FakeRunner(model=CLAUDE))
+    original = _reply(first["id"])
+    assert original["payload"]["status"] == "ok"
+    checked = _review_cli(capsys, "show", str(first["id"]))
+    assert checked["outcome"]["evidence"] == "matched"
+    assert checked["artifact"]["source_message_id"] == first["id"]
+
+    second = _work_item_request(ws, vm, project, repos, wi)
+    m.reply(
+        second["id"],
+        from_vm=vm,
+        from_project=project,
+        body="Replay the first receipt on a later request",
+        payload=dict(original["payload"], request_id=second["id"]),
+    )
+    shown = _review_cli(capsys, "show", str(second["id"]))
+    assert shown["outcome"]["evidence"] == "mismatch"
+    assert shown["outcome"]["verdict"] is shown["attempt"] is shown["artifact"] is None
+
+
+@pytest.mark.parametrize(
+    ("mode", "verdict", "expected"),
+    [
+        ("legacy", "accept", None),
+        ("attested", "accept", "would_adversarial_pass"),
+        ("attested", "request_changes", "would_request_changes"),
+    ],
+)
+def test_show_checks_the_recorded_recommendation_and_keeps_legacy_findings(
+    ws, vm, project, repos, act_as, capsys, monkeypatch, mode, verdict, expected
+):
+    from dataclasses import replace
+
+    from agent_notes.core.work_item._delegated_review import IdentityAssurance
+
+    # Simulate two dispatcher capabilities, keeping the evaluator, artifact,
+    # journal, message and reader real. Normal dispatch uses asserted identity.
+    original = rj._work_item_request
+
+    def build(*args):
+        request = original(*args)
+        if mode == "legacy":
+            return replace(request, source_message_id=None)
+        return replace(
+            request,
+            identity_assurance=IdentityAssurance.ATTESTED,
+            evidence_ref="fixture:attested-run",
+        )
+
+    monkeypatch.setattr(rj, "_work_item_request", build)
+    act_as("agent:codex", GPT)
+    wi = _in_review(ws, project, "RJ-78")
+    repos.push()
+    req = _work_item_request(ws, vm, project, repos, wi)
+    blocking = [{"title": "Check", "detail": "Revisit the change", "paths": ["code.py"]}]
+    doc = _document(verdict, blocking if verdict == "request_changes" else [])
+    _run(vm, FakeRunner(doc, model=CLAUDE))
+    result = _review_cli(capsys, "show", str(req["id"]))
+    assert result["artifact"]["result"]["verdict"] == verdict
+    outcome = result["outcome"]
+    assert outcome["recommendation"] == expected
+    if mode == "legacy":
+        assert "source_message_id" not in result["artifact"]
+        assert outcome["execution"] == "unknown" and outcome["evidence"] == "unchecked"
+        assert outcome["verdict"] is None
+    else:
+        assert outcome["evidence"] == "matched" and outcome["verdict"] == verdict
+        assert result["reply"]["payload"]["recommendation"] == expected
+
+
 def test_work_item_review_binds_the_item_and_applies_with_attempt(ws, vm, project, repos, act_as):
     from agent_notes.core.work_item_model import WorkItemModel
 
@@ -779,6 +857,8 @@ def test_historical_findings_remain_readable_without_verdict(
         {"verdict": "request_changes"},
         {"recommendation": "would_adversarial_pass"},
         {"work_item": "different"},
+        {"model": "another-model"},
+        {"reported_model": "another-model"},
     ):
         reply["payload"] = dict(original, **changes)
         refused = _review_cli(capsys, "show", str(req["id"]))

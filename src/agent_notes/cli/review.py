@@ -327,23 +327,12 @@ def _outcome(request: dict, replies: list[dict]) -> dict:
     )
     if not replies:
         return result
-    keys = (
-        "job",
-        "request_id",
-        "status",
-        "error_code",
-        "attempt_id",
-        "artifact_digest",
-        "verdict",
-        "recommendation",
-        "work_item",
-        "base_sha",
-        "head_sha",
-    )
 
     def signature(row):
         data = messaging.payload_of(row)
-        return (_vm_name(row.get("from_vm")), *(data.get(k) for k in keys))
+        # Python equality alone equates true, 1 and 1.0. Compare JSON types too.
+        values = [data.get(k) for k in messaging.REVIEW_REPLY_FIELDS]
+        return _vm_name(row.get("from_vm")), json.dumps(values, sort_keys=True)
 
     if len(replies) > 8 or any(signature(row) != signature(replies[0]) for row in replies[1:]):
         return dict(result, execution="conflict", evidence="mismatch")
@@ -464,6 +453,10 @@ def _attempt_and_artifact(
             or attempt["status"]
             not in ("result_validated", "transition_pending", "transition_applied")
             or payload.get("error_code") is not None
+            or (spec.get("model") is not None and spec["model"] != attempt["model_identity"])
+            or payload.get("model", attempt["model_identity"]) != attempt["model_identity"]
+            or payload.get("reported_model", attempt["reported_model_identity"])
+            != attempt["reported_model_identity"]
             or payload.get("work_item", spec.get("work_item")) != spec.get("work_item")
             or any(
                 not outcome[k]
@@ -518,9 +511,24 @@ def _attempt_and_artifact(
 
     verdict = artifact["result"].get("verdict")
     git = artifact.get("git", {})
+    runner = artifact.get("runner", {})
+    # Brief subjects are already unique per request. An old work-item
+    # artifact has no such proof, even with the same project and commits.
+    bound = "source_message_id" in artifact
     if (
         verdict not in ("accept", "request_changes")
         or not isinstance(git, dict)
+        or not isinstance(runner, dict)
+        or (
+            bound
+            and (
+                type(artifact["source_message_id"]) is not int
+                or artifact["source_message_id"] != request["id"]
+            )
+        )
+        or not agrees(runner, "requested_model", attempt["model_identity"])
+        or not agrees(runner, "reported_model", attempt["reported_model_identity"])
+        or not agrees(runner, "harness", attempt["harness"])
         or kernel.content_hash(artifact_text) != attempt["artifact_digest"]
         or not agrees(payload, "artifact_digest", attempt["artifact_digest"])
         or not agrees(payload, "verdict", verdict)
@@ -533,7 +541,9 @@ def _attempt_and_artifact(
     ):
         outcome.update(execution="conflict", evidence="mismatch")
         return None, None
-    if not historical:
+    if spec.get("work_item") and not bound:
+        outcome.update(execution="unknown", evidence="unchecked")
+    elif not historical:
         outcome.update(
             evidence="matched", verdict=verdict, recommendation=_recommendation(attempt, verdict)
         )
@@ -732,7 +742,20 @@ def register_review_parsers(sub: argparse._SubParsersAction) -> None:
     add_as_argument(req)
     req.set_defaults(func=cmd_review_request)
 
-    show = review_sub.add_parser("show", help="Show a review request, its reply and artifact")
+    show = review_sub.add_parser(
+        "show",
+        help="Show a review request, its reply and artifact",
+        description=(
+            "Use the number from the request receipt. A reply can contain an error. "
+            "Look for matched evidence and read the verdict before relying on a review. "
+            "This command never changes a work item."
+        ),
+        epilog=(
+            "For scripts, check outcome.evidence and outcome.verdict in the JSON. "
+            "Exit zero means the lookup worked. See agent_notes/docs/review-handoffs.md "
+            "in the installed package."
+        ),
+    )
     show.add_argument("id", type=int)
     show.add_argument(
         "--expect-base", help="Require the full merge-base SHA (base.sha in the request output)"

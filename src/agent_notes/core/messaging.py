@@ -1134,6 +1134,24 @@ def replies_to(message_id: int) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+# One allowlist drives both the list projection and the full reply comparison.
+REVIEW_REPLY_FIELDS = (
+    "job",
+    "request_id",
+    "status",
+    "error_code",
+    "attempt_id",
+    "artifact_digest",
+    "verdict",
+    "recommendation",
+    "work_item",
+    "base_sha",
+    "head_sha",
+    "model",
+    "reported_model",
+)
+
+
 def review_metadata(workspace_id: int, ids: list[int]) -> dict[int, list[dict]]:
     """Bounded reply metadata in one batch. A ninth delivery signals overflow."""
     if not ids:
@@ -1144,18 +1162,15 @@ def review_metadata(workspace_id: int, ids: list[int]) -> dict[int, list[dict]]:
             SELECT chosen.id, r.from_vm, r.payload
             FROM unnest(%s::bigint[]) AS chosen(id)
             CROSS JOIN LATERAL (
-              SELECT from_vm, jsonb_build_object(
-                'job', payload->'job', 'request_id', payload->'request_id',
-                'status', payload->'status', 'error_code', payload->'error_code',
-                'attempt_id', payload->'attempt_id', 'artifact_digest', payload->'artifact_digest',
-                'verdict', payload->'verdict', 'recommendation', payload->'recommendation',
-                'base_sha', payload->'base_sha', 'head_sha', payload->'head_sha'
+              SELECT from_vm, (
+                SELECT jsonb_object_agg(k, payload->k)
+                FROM unnest(%s::text[]) AS allowed(k)
               ) AS payload FROM agent_messages
               WHERE workspace_id=%s AND reply_to=chosen.id AND kind='reply'
               ORDER BY id LIMIT 9
             ) r
         """,
-            (ids, workspace_id),
+            (ids, list(REVIEW_REPLY_FIELDS), workspace_id),
         ).fetchall()
     grouped: dict[int, list[dict]] = {}
     for row in rows:

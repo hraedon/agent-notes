@@ -375,6 +375,7 @@ def _run(
         "accepted_reported_models": tuple(_env_list(ACCEPT_MODELS_ENV, env)),
         "timeout_seconds": spec["timeout"],
         "allow_dirty_checkout": True,
+        "source_message_id": request["id"],
     }
     if spec["work_item"] is not None:
         review = _work_item_request(project.id, spec, common)
