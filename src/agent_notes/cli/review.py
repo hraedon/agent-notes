@@ -38,7 +38,7 @@ from agent_notes.core import messaging
 
 REVIEW_VM_ENV = "AGENT_NOTES_REVIEW_VM"
 REVIEWERS = ("claude",)
-INSTRUCTION = "Keep working or end your turn; the verdict will arrive as a message."
+INSTRUCTION = "You can keep working. Check the review result when a reply arrives."
 MAX_BRIEF_BYTES = 16 * 1024
 MAX_TITLE_CHARS = 200
 _LOG_LINES = 50
@@ -258,15 +258,14 @@ def cmd_review_request(args: argparse.Namespace) -> int:
                 print(INSTRUCTION)
             else:
                 print()
-                print(messaging.format_peer_message(reply))
                 print(_describe(outcome))
         sys.stdout.flush()
 
     if not args.wait:
         output(None)
         return EXIT_SUCCESS
-    # The verdict is printed before its claim commits (at-least-once). It is
-    # also always listed by `review show`, claimed or not.
+    # Emit the receipt before its claim commits. The full reply stays
+    # available through show --json, claimed or not.
     reply = messaging.await_message(
         caller.key,
         reply_to=msg["id"],
@@ -373,14 +372,36 @@ def _outcome(request: dict, replies: list[dict]) -> dict:
     )
 
 
-def _describe(outcome: dict) -> str:
+def _describe(outcome: dict, *, inspected: bool = False) -> str:
+    """Lead with the evidence status. A peer message is never a gate decision."""
+    show = f"agent-notes review show {outcome['request_id']}"
+    details = f"Full record in {show} --json."
     if outcome["execution"] == "failed":
-        return "Review failed. No verdict. Inspect the request details before retrying."
+        if outcome["error_code"] == "REVIEW_ATTEMPT_CONFLICT":
+            return (
+                "REVIEW_ATTEMPT_CONFLICT. No verified verdict. A review attempt already exists. "
+                f"Check the earlier request and its status before trying again. {details}"
+            )
+        return f"Review failed. No verified verdict. Check the error before retrying. {details}"
     if outcome["execution"] == "conflict":
-        return "Review records disagree. Hold this result for inspection."
+        return f"Review records disagree. No verified verdict. Hold for inspection. {details}"
     if outcome["evidence"] == "matched":
-        return f"Review: {outcome['verdict']} ({outcome['recommendation']}). No work-item change."
-    return f"Review {outcome['execution']}. Evidence {outcome['evidence']}. No verified verdict."
+        recommendation = (
+            "Findings only."
+            if outcome["recommendation"] == "store_only"
+            else "Any change requires a separate eligibility check."
+        )
+        return f"Review evidence matched. {recommendation} No work item changed."
+    if outcome["delivery"] != "replied":
+        return f"No reply yet. No verified verdict. Check the request with {show}."
+    if not inspected:
+        return f"Reply received. No verified verdict. Check the stored evidence with {show}."
+    if outcome["evidence"] == "unchecked":
+        return (
+            "No verified verdict. The reply or stored review lacks a verifiable connection "
+            f"to this request. {details}"
+        )
+    return f"Evidence {outcome['evidence']}. No verified verdict. {details}"
 
 
 def _recommendation(attempt: dict, verdict: str) -> str:
@@ -632,13 +653,12 @@ def cmd_review_show(args: argparse.Namespace) -> int:
         f"{str(payload.get('base'))[:12]}..{str(payload.get('head'))[:12]}"
     )
     if payload.get("title"):
-        print(f"Title: {payload['title']}")
+        print("Title: " + " ".join(str(payload["title"]).split()))
     if request["claimed_by"]:
         print(f"Claimed by {request['claimed_by']} at {request['claimed_at']}")
-    if reply is not None:
-        print()
-        print(messaging.format_peer_message(reply))
-    print(_describe(outcome))
+    # A raw reply can suggest a work-item transition even when the
+    # journal contradicts it. Preserve that peer content in JSON only.
+    print(_describe(outcome, inspected=True))
     for delivery in outcome.get("deliveries", []):
         print(
             f"Reply #{delivery['id']} from {delivery['vm']} "

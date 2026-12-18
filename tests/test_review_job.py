@@ -834,6 +834,7 @@ def test_historical_findings_remain_readable_without_verdict(
             and "No verified verdict." in historical_text
         )
         assert "Verdict: accept" not in historical_text
+        assert "ACCEPT" not in historical_text
         get_attempt = _review_journal.get_attempt
         for mismatch in [
             {"status": "failed"},
