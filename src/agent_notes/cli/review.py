@@ -40,8 +40,6 @@ from agent_notes.core import messaging
 REVIEW_VM_ENV = "AGENT_NOTES_REVIEW_VM"
 REVIEWERS = ("claude",)
 INSTRUCTION = "You can keep working. Check the review result when a reply arrives."
-MAX_BRIEF_BYTES = 16 * 1024
-MAX_TITLE_CHARS = 200
 _LOG_LINES = 50
 
 
@@ -87,13 +85,6 @@ def _resolve_rev(cwd: str, rev: str) -> str:
     if not rev or rev.startswith("-"):
         raise _GitError(f"not a revision: {rev!r}")
     return _git(cwd, "rev-parse", "--verify", "--end-of-options", f"{rev}^{{commit}}").strip()
-
-
-def _bounded(text: str, limit_bytes: int) -> str:
-    data = text.encode("utf-8")
-    if len(data) <= limit_bytes:
-        return text
-    return data[: limit_bytes - 20].decode("utf-8", errors="ignore") + "\n...(truncated)"
 
 
 def _default_subject(cwd: str, base_sha: str, head_sha: str) -> tuple[str, str]:
@@ -154,8 +145,15 @@ def cmd_review_request(args: argparse.Namespace) -> int:
             exit_code=EXIT_CONFLICT,
         )
 
+    from agent_notes.core.work_item._delegated_review import (
+        MAX_REQUEST_TITLE_CHARS,
+        request_preview,
+        review_text_digest,
+    )
+
     work_item = work_item_entity_id = None
     if args.work_item:
+        from agent_notes.core.kernel import content_hash
         from agent_notes.core.work_item_model import WorkItemModel
 
         wi = WorkItemModel.get_work_item(project_row.id, args.work_item)
@@ -169,7 +167,16 @@ def cmd_review_request(args: argparse.Namespace) -> int:
         work_item = wi["identifier"]
         work_item_entity_id = wi.get("entity_id")
         title = f"{wi['identifier']}: {wi['title']}"
-        brief = WorkItemModel.get_work_item_body(project_row.id, args.work_item) or ""
+        body = WorkItemModel.get_work_item_body(project_row.id, args.work_item)
+        if body is None or content_hash(body) != wi.get("body_hash"):
+            return emit_error(
+                "VALIDATION_FAILED",
+                "Could not confirm the work-item body for the title just read. "
+                "Nothing was sent. Check for edits and read the item again.",
+                use_json=use_json,
+                exit_code=EXIT_CONFLICT,
+            )
+        brief = body
     elif args.brief is not None:
         brief = _read_body(args.brief)
         first = next((line.strip() for line in brief.splitlines() if line.strip()), "")
@@ -178,8 +185,9 @@ def cmd_review_request(args: argparse.Namespace) -> int:
         title, brief = derived_title, derived_brief
     if args.title and not args.work_item:
         title = args.title
-    title = title.strip()[:MAX_TITLE_CHARS] or head_sha[:12]
-    brief = _bounded(brief, MAX_BRIEF_BYTES)
+    full = (title, brief)
+    title, brief = request_preview(*full)
+    title = title or head_sha[:12]
 
     to_vm = _review_vm(args.on, caller.vm)
     if _windows() and to_vm == caller.vm.strip().lower():
@@ -208,6 +216,8 @@ def cmd_review_request(args: argparse.Namespace) -> int:
         "model": args.model,
         "timeout_seconds": args.timeout,
     }
+    if work_item is not None and full != (title, brief):
+        payload["submitted_text_sha256"] = review_text_digest(*full)
     body = (
         f"Review request: {args.reviewer} to review {project} {base_sha[:12]}..{head_sha[:12]} "
         f"({args.base}..{args.head}).\n{title}"
@@ -219,7 +229,7 @@ def cmd_review_request(args: argparse.Namespace) -> int:
         from_project=project,
         to_vm=to_vm,
         kind="request",
-        subject=f"Review: {title}"[:MAX_TITLE_CHARS],
+        subject=f"Review: {title}"[:MAX_REQUEST_TITLE_CHARS],
         body=body,
         payload=payload,
     )
@@ -589,7 +599,7 @@ def _requirements_match(payload: dict, artifact: dict) -> bool | None:
     )
 
     if "dispatch_text_sha256" not in artifact:
-        return None
+        return False if "dispatch_preview_sha256" in artifact else None
     title, body = payload.get("title"), payload.get("brief")
     if not isinstance(title, str) or not isinstance(body, str):
         return False
@@ -597,6 +607,16 @@ def _requirements_match(payload: dict, artifact: dict) -> bool | None:
         expected = review_text_digest(title, body)
     except DelegatedReviewError:
         return False
+    if "submitted_text_sha256" in payload or "dispatch_preview_sha256" in artifact:
+        # The full text and the visible fields must agree independently.
+        full = payload.get("submitted_text_sha256")
+        return bool(
+            isinstance(full, str)
+            and re.fullmatch(r"[0-9a-f]{64}", full)
+            and full != expected
+            and artifact["dispatch_text_sha256"] == full
+            and artifact.get("dispatch_preview_sha256") == expected
+        )
     return bool(artifact["dispatch_text_sha256"] == expected)
 
 
@@ -700,6 +720,8 @@ def cmd_review_show(args: argparse.Namespace) -> int:
                 "The work-item text sent to the reviewer matches the request. "
                 "Check for later edits before using this review."
             )
+            if "submitted_text_sha256" in payload:
+                print("The request shows a shortened copy. Both full texts were compared.")
         elif text_match is None:
             print(
                 "This worker did not record which requirements it read. Check the original "
@@ -832,8 +854,8 @@ def register_review_parsers(sub: argparse._SubParsersAction) -> None:
         ),
         epilog=(
             "For scripts, check outcome.evidence and outcome.verdict in the JSON. "
-            "For work items, also compare artifact.dispatch_text_sha256 with the original "
-            "request and check for later edits. Exit zero means the lookup worked. "
+            "For work items, compare artifact.dispatch_text_sha256 and any shortened copy "
+            "with the original request. Check for later edits. Exit zero means the lookup worked. "
             "See agent_notes/docs/review-handoffs.md "
             "in the installed package."
         ),

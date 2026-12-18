@@ -1000,3 +1000,71 @@ def test_dispatch_failure_has_no_verified_verdict(ws, vm, project, repos, capsys
     assert shown["outcome"]["execution"] == "failed", shown["reply"]["body"]
     assert shown["outcome"]["error_code"] == rj.REQUEST_INVALID
     assert shown["outcome"]["verdict"] is shown["artifact"] is None
+
+
+@pytest.mark.parametrize(
+    ("title", "body", "change", "same"),
+    [
+        ("A space at the end ", "Brief", None, True),
+        ("Plan " + "é" * 201, "Brief", None, True),
+        ("The full plan", "δ" * 9000 + " four", None, True),
+        ("Keep the ending", "δ" * 9000 + " four", "δ" * 9000 + " five", False),
+    ],
+)
+def test_shortened_requirement_is_compared_in_full(
+    ws, vm, project, repos, act_as, capsys, monkeypatch, title, body, change, same
+):
+    from agent_notes.cli.review import _requirements_match
+    from agent_notes.core.work_item_model import WorkItemModel
+
+    act_as("agent:codex", GPT)
+    item = "RJ-91"
+    _in_review(ws, project, item)
+    pid = _project_id(ws, project)
+    WorkItemModel.update_work_item(pid, item, title=title, body=body)
+    repos.push()
+    monkeypatch.chdir(repos.requester)
+    monkeypatch.setenv("AGENT_NOTES_VM", "requestbox")
+    monkeypatch.setenv(m.SESSION_ENV, f"requestbox/codex/{uuid.uuid4().hex}")
+    receipt = _review_cli(
+        capsys,
+        "request",
+        "--project",
+        project,
+        "--on",
+        vm,
+        "--work-item",
+        item,
+        "--base",
+        repos.base,
+        "--head",
+        "HEAD",
+        "--reviewer",
+        "claude",
+        "--model",
+        CLAUDE,
+    )
+    payload = receipt["request"]["payload"]
+    raw = json.dumps(
+        {"title": f"{item}: {title}", "brief": body},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    assert payload["submitted_text_sha256"] == hashlib.sha256(raw.encode()).hexdigest()
+    assert (payload["title"], payload["brief"]) != (f"{item}: {title}", body)
+    assert len(payload["title"]) <= 200 and len(payload["brief"].encode()) <= 16384
+    if change:
+        WorkItemModel.update_work_item(pid, item, body=change)
+    _run(vm, FakeRunner(model=CLAUDE))
+    shown = _review_cli(capsys, "show", str(receipt["request_id"]))
+    assert shown["outcome"]["evidence"] == "matched", shown["reply"]["body"]
+    artifact = shown["artifact"]
+    assert artifact["dispatch_preview_sha256"] != artifact["dispatch_text_sha256"]
+    assert _requirements_match(payload, artifact) is same
+    assert _requirements_match(dict(payload, title="Other"), artifact) is False
+    assert _requirements_match(dict(payload, submitted_text_sha256=None), artifact) is False
+    assert _requirements_match(payload, dict(artifact, dispatch_preview_sha256=None)) is False
+    legacy = {k: v for k, v in payload.items() if k != "submitted_text_sha256"}
+    assert _requirements_match(legacy, artifact) is False
+    assert WorkItemModel.get_work_item(pid, item)["status"] == "in_review"

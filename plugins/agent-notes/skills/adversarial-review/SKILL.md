@@ -52,9 +52,9 @@ accidental self-approval, and every override is recorded on the op.
 using the request number, `--expect-base` and `--expect-head` with the full
 agreed merge base and current head. Require matched evidence and confirm
 the project, item, scope and model. Compare a work item's
-`artifact.dispatch_text_sha256` with the original queued title and brief
-as described in `agent_notes/docs/review-handoffs.md`. Check the item
-history when the digest is missing or differs. Hold until the intended
+`artifact.dispatch_text_sha256` with the original submission. Include both
+the full and preview digests for shortened text. Follow the steps in
+`agent_notes/docs/review-handoffs.md`. Check the item history when the digest is missing or differs. Hold until the intended
 requirements and any later edits are accounted for. A reply or an
 advisory acceptance grants no permission.
 

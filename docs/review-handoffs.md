@@ -29,7 +29,7 @@ When you receive a review, use the request number, project and both commit IDs t
 A work item can change while a request waits. The worker reads it again before sending it to the reviewer. A match with the journal establishes which review came back. Check the requirements separately. The text view of `review show` reports this comparison on matching work-item reviews. This view still displays the findings when the comparison is missing or fails. It withholds the verdict line in those cases. The command only looks up records.
 
 - If the texts match, check for later edits before using the review.
-- If they differ, hold the result for the original request. A sender trims whitespace from the combined title and shortens titles over 200 characters and bodies over 16 KiB. Even trailing whitespace alone can make a difference. Check the full work item at review time against what you intended before deciding whether a new review is necessary.
+- If they differ, hold the result for the original request. A newer sender and worker can compare the complete text even if only a shortened copy appears in the request. An older sender may have lost part of it. Check the full work item at review time against what you intended before deciding whether a new review is necessary.
 - If the worker omitted this check, compare the original and historical requirements by hand. There is no evidence of agreement in the missing field.
 
 A newer worker adds `artifact.dispatch_text_sha256` only to message-backed work-item reviews. The worker hashes the full title prefixed with the identifier and a colon and space, and the full body exactly as used to assemble the prompt. The worker's calculation preserves Unicode, whitespace and line endings before any sender-side display limits. The digest is an assertion by the worker. This adds no second copy of the text. Treat the digest as private too. It can disclose matches to guessed requirements.
@@ -41,19 +41,39 @@ For scripts, compare the response from **show** against the agreed scope.
 - Check `attempt.model_identity` and `attempt.reported_model_identity`. A null `request.payload.model` lets the worker choose its default. Hold a result if required information is missing or unexpected.
 - Require `outcome.execution == "succeeded"`, `outcome.evidence == "matched"` and an explicit `outcome.verdict`.
 
-After the checks above, compare the stored digest with the **original private submission**, using both of its queued fields. The following Python expression assumes `submission` and `shown` are the decoded JSON documents for that same work-item request. A missing, malformed or different value calls for inspection. A standalone brief has its own subject checks and does not carry this field.
+After these checks, compare against the **original private submission**. A newer sender checks that the body belongs to the item it just read. If that fails, nothing is queued. The visible request trims the combined title and keeps at most 200 characters. Bodies above 16 KiB have a shortened copy. When either field changes for display, the sender saves the full pair's digest in `request.payload.submitted_text_sha256`. The newer worker independently computes a second digest, `artifact.dispatch_preview_sha256`, only when the same display rules affect its fields.
+
+The example assumes `submission` and `shown` are the decoded JSON documents for the same **work-item** request. A standalone brief has separate subject checks and uses none of these fields. Keep both documents private. Incomplete evidence calls for inspection.
 
 ```python
 import hashlib
 import json
+import re
 
-fields = submission["request"]["payload"]
-pair = {"title": fields["title"], "brief": fields["brief"]}
+original = submission["request"]["payload"]
+returned = shown["request"]["payload"]
+artifact = shown["artifact"]
+for key in ("title", "brief", "submitted_text_sha256"):
+    if (key in original) != (key in returned) or original.get(key) != returned.get(key):
+        raise ValueError("The returned request differs from the submission")
+pair = {"title": original["title"], "brief": original["brief"]}
+if not all(isinstance(value, str) for value in pair.values()):
+    raise ValueError("Missing title or body")
 data = json.dumps(pair, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-expected = hashlib.sha256(data).hexdigest()
-if shown["artifact"].get("dispatch_text_sha256") != expected:
+visible = hashlib.sha256(data).hexdigest()
+expected = visible
+if "submitted_text_sha256" in original:
+    expected = original["submitted_text_sha256"]
+    if (not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)
+            or expected == visible or artifact.get("dispatch_preview_sha256") != visible):
+        raise ValueError("Check the full and displayed requirements")
+elif "dispatch_preview_sha256" in artifact:
+    raise ValueError("A shortened copy needs evidence from both ends")
+if artifact.get("dispatch_text_sha256") != expected:
     raise ValueError("Check the original and historical requirements before relying on this review")
 ```
+
+An older sender may have shortened the text without preserving a digest. If sender support is unknown, the visible request alone cannot establish the original intent. Check the history. A match today also cannot rule out an edit after dispatch.
 
 Checking the exit code, reading the message or taking an older verdict from the raw artifact can mistake a successful lookup for agreement. A matched result can still request changes.
 

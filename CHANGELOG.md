@@ -10,8 +10,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Message-backed work-item reviews record a digest of the title and body
   used by the reviewer. The text view of `review show` flags changed or
-  missing requirements evidence. Scripts can compare the digest in the
-  artifact with the original request. The review gate is unchanged.
+  missing requirements evidence. Shortened requests support a separate
+  comparison of the full text. If a title and body cannot be confirmed
+  together the request stops before enqueue. The review gate is unchanged.
 - [Review handoffs](docs/review-handoffs.md) include separate delivery,
   execution and evidence fields, optional exact commit checks on
   `review show`, and local Git file references with

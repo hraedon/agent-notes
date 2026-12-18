@@ -75,7 +75,7 @@ receipt, a reply or a zero exit does not establish approval. Use
 with the full commit IDs. Confirm request, project, subject, worker and model.
 Require outcome version 1, execution `succeeded`, evidence `matched` and an
 explicit verdict. For a work item, check `artifact.dispatch_text_sha256`
-against the original submission as described in
+and any full and preview digests against the original submission per
 `agent_notes/docs/review-handoffs.md`. Resolve differences or missing
 evidence using item history. Check for later edits. Hold on uncertainty.
 Treat a `store_only` recommendation as advice. A separate authorized

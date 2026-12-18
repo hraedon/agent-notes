@@ -141,6 +141,7 @@ class ReviewRequest:
 
 BRIEF_ENTITY_PREFIX = "brief:"
 BRIEF_STATUS = "brief"
+MAX_REQUEST_TITLE_CHARS = 200
 MAX_BRIEF_TITLE_CHARS = 256
 MAX_BRIEF_BODY_BYTES = 16 * 1024
 
@@ -219,6 +220,7 @@ class ReviewArtifact:
     evidence_ref: str | None
     source_message_id: int | None = None
     dispatch_text_sha256: str | None = None
+    dispatch_preview_sha256: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         git: dict[str, Any] = {
@@ -249,6 +251,11 @@ class ReviewArtifact:
             **(
                 {"dispatch_text_sha256": self.dispatch_text_sha256}
                 if self.dispatch_text_sha256 is not None
+                else {}
+            ),
+            **(
+                {"dispatch_preview_sha256": self.dispatch_preview_sha256}
+                if self.dispatch_preview_sha256 is not None
                 else {}
             ),
             "result": self.result.to_dict(),
@@ -294,6 +301,7 @@ class PreparedReview:
     prompt: str
     prompt_digest: str
     dispatch_text_sha256: str | None = None
+    dispatch_preview_sha256: str | None = None
 
 
 _RESULT_KEYS = frozenset(
@@ -324,6 +332,16 @@ def _canonical_json(value: Any) -> bytes:
         raise DelegatedReviewError(
             ReviewErrorCode.OUTPUT_INVALID, "value is not canonical JSON"
         ) from exc
+
+
+def request_preview(title: str, brief: str) -> tuple[str, str]:
+    """Use the same display limits at submission and when reconstructing that display."""
+    data = brief.encode("utf-8")
+    if len(data) > MAX_BRIEF_BODY_BYTES:
+        brief = (
+            data[: MAX_BRIEF_BODY_BYTES - 20].decode("utf-8", errors="ignore") + "\n...(truncated)"
+        )
+    return title.strip()[:MAX_REQUEST_TITLE_CHARS], brief
 
 
 def review_text_digest(title: str, brief: str) -> str:
@@ -627,20 +645,26 @@ def prepare_review(request: ReviewRequest) -> PreparedReview:
         raise DelegatedReviewError(ReviewErrorCode.GIT_TARGET_INVALID, str(exc)) from exc
     prompt = render_review_prompt(request, target)
     prompt_digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-    dispatch_text = None
+    dispatch_text = dispatch_preview = None
     if (
         request.subject_kind is ReviewSubjectKind.WORK_ITEM
         and request.source_message_id is not None
     ):
         # Same title convention as the sender, using the full fields just rendered.
-        dispatch_text = review_text_digest(
-            f"{request.work_item_identifier}: {request.work_item_title}", request.work_item_body
+        fields = (
+            f"{request.work_item_identifier}: {request.work_item_title}",
+            request.work_item_body,
         )
+        dispatch_text = review_text_digest(*fields)
+        preview = request_preview(*fields)
+        if preview != fields:
+            dispatch_preview = review_text_digest(*preview)
     return PreparedReview(
         target=target,
         prompt=prompt,
         prompt_digest=prompt_digest,
         dispatch_text_sha256=dispatch_text,
+        dispatch_preview_sha256=dispatch_preview,
     )
 
 
@@ -696,6 +720,7 @@ def evaluate_prepared_review(
         evidence_ref=request.evidence_ref,
         source_message_id=request.source_message_id,
         dispatch_text_sha256=prepared.dispatch_text_sha256,
+        dispatch_preview_sha256=prepared.dispatch_preview_sha256,
     )
     artifact.canonical_bytes()
 

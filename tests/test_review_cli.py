@@ -166,13 +166,19 @@ def test_bad_revision_is_refused(capsys, checkout):
 
 def test_work_item_brief(capsys, checkout, monkeypatch):
     _push(checkout["repo"])
+    from agent_notes.core.kernel import content_hash
     from agent_notes.core.work_item_model import WorkItemModel
 
     monkeypatch.setattr(
         WorkItemModel,
         "get_work_item",
         classmethod(
-            lambda cls, pid, ident: {"identifier": ident, "title": "Fix it", "entity_id": "e" * 64}
+            lambda cls, pid, ident: {
+                "identifier": ident,
+                "title": "Fix it",
+                "entity_id": "e" * 64,
+                "body_hash": content_hash("The body."),
+            }
         ),
     )
     monkeypatch.setattr(
@@ -190,6 +196,14 @@ def test_work_item_brief(capsys, checkout, monkeypatch):
     assert payload["work_item_entity_id"] == "e" * 64
     assert payload["project"] == checkout["slug"] and payload["workspace_id"] == checkout["ws"]
     assert payload["title"] == "WI-7: Fix it" and payload["brief"] == "The body."
+    assert "submitted_text_sha256" not in payload
+    # Do not publish an inconsistent pair if a second read returned a new body.
+    monkeypatch.setattr(
+        WorkItemModel, "get_work_item_body", classmethod(lambda cls, pid, ident: "New body.")
+    )
+    monkeypatch.setattr(m, "send_message", lambda **_: pytest.fail("unexpected send"))
+    code, error = _request(capsys, "--work-item", "WI-7", "--json")
+    assert code == 4 and error["error"]["code"] == "VALIDATION_FAILED"
 
 
 def test_wait_times_out_with_the_request_id(capsys, checkout):
