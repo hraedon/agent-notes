@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -382,7 +383,13 @@ def _describe(outcome: dict, *, inspected: bool = False) -> str:
                 "REVIEW_ATTEMPT_CONFLICT. No verified verdict. A review attempt already exists. "
                 f"Check the earlier request and its status before trying again. {details}"
             )
-        return f"Review failed. No verified verdict. Check the error before retrying. {details}"
+        code = outcome["error_code"]
+        label = ""
+        if isinstance(code, str) and re.fullmatch(r"REVIEW_[A-Z0-9_]{1,57}", code):
+            label = f" Worker error {code}."
+        return (
+            f"Review failed.{label} No verified verdict. Check the error before retrying. {details}"
+        )
     if outcome["execution"] == "conflict":
         return f"Review records disagree. No verified verdict. Hold for inspection. {details}"
     if outcome["evidence"] == "matched":
@@ -599,7 +606,10 @@ def cmd_review_show(args: argparse.Namespace) -> int:
         or request["workspace_id"] != resolve_caller(args, register=False).workspace_id
     ):
         return emit_error(
-            "NOT_FOUND", f"no request #{args.id}", use_json=args.json, exit_code=EXIT_NOT_FOUND
+            "NOT_FOUND",
+            f"no request #{args.id} in this workspace. Check the number and original workspace.",
+            use_json=args.json,
+            exit_code=EXIT_NOT_FOUND,
         )
     replies = [
         r for r in messaging.replies_to(args.id) if r["workspace_id"] == request["workspace_id"]
@@ -662,11 +672,10 @@ def cmd_review_show(args: argparse.Namespace) -> int:
     # A raw reply can suggest a work-item transition even when the
     # journal contradicts it. Preserve that peer content in JSON only.
     print(_describe(outcome, inspected=True))
-    for delivery in outcome.get("deliveries", []):
-        print(
-            f"Reply #{delivery['id']} from {delivery['vm']} "
-            + f"(attempt {delivery['attempt'] or 'unavailable'})"
-        )
+    if outcome.get("deliveries"):
+        # The store assigns the message ID. Claimed worker names and attempt
+        # labels come from peers and may contain arbitrary text.
+        print("Replies " + ", ".join(f"#{row['id']}" for row in outcome["deliveries"]))
     if attempt is not None:
         print()
         print(f"Attempt {attempt['attempt_id']}: {attempt['status']}")

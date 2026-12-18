@@ -254,6 +254,7 @@ def test_show_and_list_track_status(capsys, checkout, vm):
 def test_show_unknown_request(capsys, checkout):
     code, out = _cli(capsys, "review", "show", "999999999", "--json")
     assert code == 2 and out["error"]["code"] == "NOT_FOUND"
+    assert "original workspace" in out["error"]["message"]
 
 
 def test_local_windows_stops_before_send(capsys, checkout, vm, monkeypatch):
@@ -462,3 +463,66 @@ def test_legacy_and_mixed_vm(capsys, checkout):
         capsys, "review", "show", str(row["id"]), "--expect-base", checkout["head"], "--json"
     )
     assert code == 4
+
+
+def test_multiple_deliveries_show_store_ids_only(capsys, checkout):
+    _push(checkout["repo"])
+    _, out = _request(capsys, "--on", "review-box", "--json")
+    rid = out["request_id"]
+    parser = argparse.ArgumentParser()
+    review_cli.register_review_parsers(parser.add_subparsers(dest="command"))
+
+    def text(*argv):
+        args = parser.parse_args(["review", *argv])
+        assert args.func(args) == 0
+        return capsys.readouterr().out
+
+    def send(worker, label):
+        return m.reply(
+            rid,
+            from_vm=worker,
+            from_project=checkout["slug"],
+            body="private reply",
+            payload=dict(
+                job="review",
+                status="error",
+                request_id=rid,
+                error_code="REVIEW_REVISION_MISSING",
+                attempt_id=label,
+            ),
+        )["id"]
+
+    first = send("review-box", "old attempt")
+    for rendered in (text("show", str(rid)), text("list", "--mine")):
+        assert "Worker error REVIEW_REVISION_MISSING." in rendered
+        assert "No verified verdict" in rendered
+        assert "old attempt" not in rendered and "private reply" not in rendered
+    second = send("other-worker", "second label")
+    rendered = text("show", str(rid))
+    assert f"Replies #{first}, #{second}" in rendered
+    assert "records disagree" in rendered and "No verified verdict" in rendered
+    assert "old attempt" not in rendered and "second label" not in rendered
+    assert "other-worker" not in rendered and "private reply" not in rendered
+    json_result = _cli(capsys, "review", "show", str(rid), "--json")[1]
+    assert json_result["outcome"]["deliveries"][1] == {
+        "id": second,
+        "vm": "other-worker",
+        "attempt": "second label",
+    }
+
+
+def test_failure_diagnostics_omit_free_text_and_non_codes():
+    for code in (
+        "REVIEW_OLD label",
+        "REVIEW_UNKNOWN\nnext",
+        "ACCEPT",
+        "REVIEW_" + "A" * 58,
+        {"code": "REVIEW_FAILED"},
+        [],
+        2,
+        None,
+    ):
+        output = review_cli._describe(dict(execution="failed", request_id=7, error_code=code))
+        assert "Worker error" not in output
+        assert "Review failed. No verified verdict." in output
+        assert "review show 7 --json" in output
