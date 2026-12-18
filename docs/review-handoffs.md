@@ -24,6 +24,14 @@ Replace 123 with your request number. A different head returns an error. Also ch
 | evidence missing, unavailable or mismatch | Hold the result. Check the store, subject, commit and artifact. |
 | evidence matched | Read the verdict and recommendation. A store_only recommendation records findings only. Any transition is a separate command with its own eligibility and independence checks. A change request still needs attention. |
 
+**For a standalone review**, keep your original brief privately. The sender
+keeps at most 200 title characters and 16 KiB of UTF-8 brief text. A warning
+on the receipt means the reviewer got a shortened copy. Compare both fields
+in `request.payload` with your intended instructions before using a result.
+A match covers only what was queued. Check both fields even if an older
+sender gave no warning. A request linked to a work item uses a separate
+comparison of the full text, described below.
+
 **Timeout and expiry have different clocks.** A timeout ends the command's wait.
 A request normally expires seven days after submission. The dispatcher skips
 expired requests even when a worker claimed one before it expired. A worker

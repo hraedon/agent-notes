@@ -693,3 +693,39 @@ def test_expiry_does_not_hide_a_listed_reply_with_pruned_metadata():
     assert missing["execution"] == "unknown" and missing["evidence"] == "unchecked"
     assert missing["verdict"] is None
     assert "No verified verdict" in review_cli._describe(missing)
+
+
+@pytest.mark.parametrize(
+    ("title", "brief", "warning"),
+    [
+        ("T" * 200, "δ" * 8192, ""),
+        ("T" * 201, "δ" * 8192, "title"),
+        ("T", "δ" * 8193, "brief"),
+        ("T" * 201, "δ" * 8193, "title and brief"),
+    ],
+    ids=["exact", "long-title", "long-brief", "both"],
+)
+def test_warn_on_shortened_standalone_scope(capsys, checkout, vm, title, brief, warning):
+    _push(checkout["repo"])
+    rc, out = _request(capsys, "--title", title, "--brief", brief, "--on", f"{vm}-worker", "--json")
+    assert rc == 0
+    if not warning:
+        assert out["warnings"] == []
+    else:
+        (notice,) = out["warnings"]
+        assert f"shortened the {warning}." in notice
+        assert "Do not resend" in notice
+        assert "δ" not in notice
+    assert len(m.list_requests(checkout["ws"], from_session=checkout["session"])) == 1
+
+
+def test_timeout_preserves_shortening_warning(capsys, checkout, vm, monkeypatch):
+    _push(checkout["repo"])
+    monkeypatch.setattr(m, "await_message", lambda *args, **kwargs: None)
+    code, out = _request(
+        capsys, "--on", vm, "--wait", "1", "--json", "--title", "T", "--brief", "δ" * 8193
+    )
+    assert code == 2
+    assert out["error"]["retryable"] is False
+    assert "shortened the brief." in out["error"]["message"]
+    assert "δ" not in out["error"]["message"]

@@ -234,6 +234,21 @@ def cmd_review_request(args: argparse.Namespace) -> int:
         payload=payload,
     )
     warnings: list[str] = []
+    limits = ""
+    if work_item is None:
+        # A standalone reviewer gets only the bounded fields in this message.
+        shortened = []
+        if title != full[0].strip():
+            shortened.append("title")
+        if brief != full[1]:
+            shortened.append("brief")
+        if shortened:
+            limits = (
+                f"The sender shortened the {' and '.join(shortened)}. "
+                "Only the queued text reaches the reviewer. Compare it with the intended "
+                "scope before using the findings. Do not resend automatically."
+            )
+            warnings.append(limits)
     if caller.key is None:
         warnings.append(
             f"no session resolved: the reply goes to the {project} inbox and can't wake you"
@@ -290,7 +305,8 @@ def cmd_review_request(args: argparse.Namespace) -> int:
         return emit_error(
             "AWAIT_TIMEOUT",
             f"Request #{msg['id']} was sent but has no reply after {args.wait:g}s. "
-            f"Do not resend. Check later with `agent-notes review show {msg['id']}`.",
+            f"Do not resend. Check later with `agent-notes review show {msg['id']}`."
+            + (f" {limits}" if limits else ""),
             use_json=use_json,
             detail={"request_id": msg["id"]},
             # Repeating the request could start a second paid job. Retry only the lookup.
