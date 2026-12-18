@@ -87,10 +87,14 @@ def _resolve_rev(cwd: str, rev: str) -> str:
     return _git(cwd, "rev-parse", "--verify", "--end-of-options", f"{rev}^{{commit}}").strip()
 
 
-def _default_subject(cwd: str, base_sha: str, head_sha: str) -> tuple[str, str]:
+def _default_subject(cwd: str, base_sha: str, head_sha: str) -> tuple[str, str, bool]:
     title = _git(cwd, "log", "-1", "--format=%s", head_sha).strip() or head_sha[:12]
-    log = _git(cwd, "log", f"--max-count={_LOG_LINES}", "--format=- %s", f"{base_sha}..{head_sha}")
-    return title, f"Commits under review:\n{log.strip()}" if log.strip() else ""
+    log = _git(
+        cwd, "log", f"--max-count={_LOG_LINES + 1}", "--format=- %s", f"{base_sha}..{head_sha}"
+    )
+    subjects = log.rstrip("\n").split("\n")
+    preview = "\n".join(subjects[:_LOG_LINES]).strip()
+    return title, f"Commits under review:\n{preview}" if preview else "", len(subjects) > _LOG_LINES
 
 
 # ---------------------------------------------------------------------------
@@ -133,7 +137,7 @@ def cmd_review_request(args: argparse.Namespace) -> int:
         base_tip = _resolve_rev(cwd, args.base)
         base_sha = _git(cwd, "merge-base", base_tip, head_sha).strip()
         pushed = bool(_git(cwd, "branch", "-r", "--contains", head_sha).strip())
-        derived_title, derived_brief = _default_subject(cwd, base_sha, head_sha)
+        derived_title, derived_brief, limited = _default_subject(cwd, base_sha, head_sha)
     except _GitError as exc:
         return emit_error("REVISION_INVALID", str(exc), use_json=use_json, exit_code=EXIT_CONFLICT)
     if not pushed and not args.allow_unpushed:
@@ -234,7 +238,6 @@ def cmd_review_request(args: argparse.Namespace) -> int:
         payload=payload,
     )
     warnings: list[str] = []
-    limits = ""
     if work_item is None:
         # A standalone reviewer gets only the bounded fields in this message.
         shortened = []
@@ -242,13 +245,14 @@ def cmd_review_request(args: argparse.Namespace) -> int:
             shortened.append("title")
         if brief != full[1]:
             shortened.append("brief")
+        if args.brief is None and limited:
+            shortened.append("commit summary")
         if shortened:
-            limits = (
+            warnings.append(
                 f"The sender shortened the {' and '.join(shortened)}. "
-                "Only the queued text reaches the reviewer. Compare it with the intended "
-                "scope before using the findings. Do not resend automatically."
+                f"Check agent-notes review show {msg['id']} --json privately. Compare the "
+                "queued title and brief with the intended scope before using the findings."
             )
-            warnings.append(limits)
     if caller.key is None:
         warnings.append(
             f"no session resolved: the reply goes to the {project} inbox and can't wake you"
@@ -257,7 +261,8 @@ def cmd_review_request(args: argparse.Namespace) -> int:
         warnings.append("head is not pushed; the review fails unless the reviewing VM has it")
 
     def output(reply: dict | None) -> None:
-        outcome = _outcome(msg, [reply] if reply else [])
+        # This receipt describes submission. The database just queued the request.
+        outcome = _outcome(dict(msg, delivery_expired=False), [reply] if reply else [])
         if use_json:
             _print_json(
                 {
@@ -306,7 +311,7 @@ def cmd_review_request(args: argparse.Namespace) -> int:
             "AWAIT_TIMEOUT",
             f"Request #{msg['id']} was sent but has no reply after {args.wait:g}s. "
             f"Do not resend. Check later with `agent-notes review show {msg['id']}`."
-            + (f" {limits}" if limits else ""),
+            + "".join(f" {warning.rstrip('.')}." for warning in warnings),
             use_json=use_json,
             detail={"request_id": msg["id"]},
             # Repeating the request could start a second paid job. Retry only the lookup.
@@ -326,7 +331,10 @@ def _status(request: dict, reply_id: int | None) -> str:
         return "replied"
     # The dispatcher neither claims nor recovers expired requests. An
     # existing claim is history, not evidence that a worker is still active.
-    if request["expires_at"] <= datetime.now(timezone.utc):
+    expired = request.get("delivery_expired")
+    if expired is None:
+        expired = request["expires_at"] <= datetime.now(timezone.utc)
+    if expired:
         return "expired"
     if request["claimed_by"] is not None:
         return "claimed"
@@ -403,7 +411,7 @@ def _outcome(request: dict, replies: list[dict]) -> dict:
     )
 
 
-def _describe(outcome: dict, *, inspected: bool = False) -> str:
+def _describe(outcome: dict, *, inspected: bool = False, claimed: bool = False) -> str:
     """Lead with the evidence status. A peer message is never a gate decision."""
     show = f"agent-notes review show {outcome['request_id']}"
     details = f"Full record in {show} --json."
@@ -442,11 +450,19 @@ def _describe(outcome: dict, *, inspected: bool = False) -> str:
             "This lookup does not change work-item state."
         )
     if outcome["delivery"] == "expired":
+        if claimed:
+            next_step = (
+                "The worker might still finish or have saved a result. Ask its operator "
+                "to check the process and attempt journal privately."
+            )
+        else:
+            next_step = (
+                "No claim is recorded. Check the target worker and its availability. "
+                "Confirm there is no active or saved review before considering a new request."
+            )
         return (
-            "The request expired without a recorded reply. No verified verdict. "
-            "The worker might still finish or have saved a result. Keep the original receipt. "
-            "Ask the worker operator to check the process and review history privately. "
-            "Do not resend, approve or clean up."
+            f"The request expired without a recorded reply. No verified verdict. {next_step} "
+            f"Keep the receipt. Do not resend automatically. {details}"
         )
     if outcome["delivery"] != "replied":
         return f"No reply yet. No verified verdict. Check the request with {show}."
@@ -674,7 +690,7 @@ def _print_artifact(artifact: dict, *, verified: bool = True) -> None:
 
 @_guarded
 def cmd_review_show(args: argparse.Namespace) -> int:
-    request = messaging.get_message(args.id)
+    request = messaging.get_message(args.id, with_expiry=True)
     if (
         request is None
         or request["kind"] != "request"
@@ -694,6 +710,7 @@ def cmd_review_show(args: argparse.Namespace) -> int:
     reply = replies[0] if replies else None
     outcome = _outcome(request, replies)
     status = outcome["delivery"]
+    request.pop("delivery_expired", None)  # Keep the original message shape in JSON.
     if len(replies) > 1:
         outcome["deliveries"] = [
             {
@@ -748,7 +765,7 @@ def cmd_review_show(args: argparse.Namespace) -> int:
         print(f"Claimed by {request['claimed_by']} at {request['claimed_at']}")
     # A raw reply can suggest a work-item transition even when the
     # journal contradicts it. Preserve that peer content in JSON only.
-    print(_describe(outcome, inspected=True))
+    print(_describe(outcome, inspected=True, claimed=request["claimed_by"] is not None))
     verified = outcome["evidence"] == "matched"
     if artifact is not None and payload.get("work_item") and verified:
         text_match = _requirements_match(payload, artifact)
@@ -801,6 +818,7 @@ def cmd_review_list(args: argparse.Namespace) -> int:
         job="review",
         from_session=caller.key if args.mine else None,
         limit=args.limit,
+        with_expiry=True,
     )
     metadata = messaging.review_metadata(
         caller.workspace_id, [r["id"] for r in rows if r["reply_id"]]
@@ -831,13 +849,13 @@ def cmd_review_list(args: argparse.Namespace) -> int:
     if not items:
         print("No review requests.")
         return EXIT_SUCCESS
-    for item in items:
+    for item, row in zip(items, rows, strict=True):
         print(
             f"#{item['request_id']}  {item['status']:<8} {item['project']}  "
             f"{str(item['head'])[:12]} -> {item['to_vm']}  {item['title'] or ''}"
         )
         if item["reply_id"] or item["status"] == "expired":
-            print(_describe(item["outcome"]))
+            print(_describe(item["outcome"], claimed=row["claimed_by"] is not None))
     return EXIT_SUCCESS
 
 

@@ -16,7 +16,7 @@ Replace 123 with your request number. A different head returns an error. Also ch
 | A reply reports REVIEW_PLATFORM_UNSUPPORTED | The request was sent. The worker rejected it. Confirm the original job ended and choose a supported worker approved for the project. |
 | Timeout | The request was sent. Keep its number and repeat only the lookup with `review show`. The job might still finish. `retryable` is false because repeating `review request` can start a second paid review. |
 | queued, claimed or replied | These describe message delivery. A reply can contain an error. |
-| expired without a reply | Stop waiting. Keep the original receipt. Ask the worker operator to check the process and review history privately. Do not resend or approve. |
+| expired without a reply | Stop waiting. Keep the original receipt and check the [worker's history](#did-anyone-pick-up-an-expired-request). Do not automatically resend, approve or clean up files. |
 | request missing | Confirm the number and original workspace. An old request can be removed even while a reply or saved result remains. Hold the decision. |
 | execution failed | Check the error code. For `JOB_INTERRUPTED` or `REVIEW_ATTEMPT_CONFLICT`, [keep the original receipt and pause](#if-the-worker-replied-without-a-result-or-an-attempt-conflicts). |
 | execution conflict | Hold the result. Inspect the target, attempts and competing messages. More than eight replies also require manual inspection. |
@@ -29,16 +29,38 @@ keeps at most 200 title characters and 16 KiB of UTF-8 brief text. A warning
 on the receipt means the reviewer got a shortened copy. Compare both fields
 in `request.payload` with your intended instructions before using a result.
 A match covers only what was queued. Check both fields even if an older
-sender gave no warning. A request linked to a work item uses a separate
+sender gave no warning. A generated brief lists up to 50 commit subjects.
+The shorter inbox subject is a label. Check the actual title and brief in
+`request.payload`. A request linked to a work item uses a separate
 comparison of the full text, described below.
 
-**Timeout and expiry have different clocks.** A timeout ends the command's wait.
+## Did anyone pick up an expired request?
+
+A timeout ends the command's wait.
 A request normally expires seven days after submission. The dispatcher skips
 expired requests even when a worker claimed one before it expired. A worker
 can still be active or have stored a result. While both records remain, a
-reply takes precedence in the lookup. The reader uses its local clock to
-compare timestamps. If clocks disagree, check with the worker operator.
-After removal a request lookup cannot establish whether a review ran.
+reply takes precedence in the lookup. Both show and list use the database
+clock to check expiry. After removal a request lookup cannot establish
+whether a review ran.
+
+In `review show NUMBER --json`, look at `request.claimed_by` when
+`outcome.delivery` says `expired`. Execution remains unknown.
+
+- **No claim recorded** (null). Check the worker name, whether it is
+  reachable and whether it is approved to handle this project. Before
+  considering a fresh request confirm there is no running or saved review.
+- **A claim is recorded.** Ask the operator to inspect the active process
+  and [attempt journal](#if-the-worker-replied-without-a-result-or-an-attempt-conflicts)
+  privately. An unfinished job can outlive delivery. If no result can be
+  verified, keep this one on hold and use the project's normal independent
+  review process for a new decision.
+
+A fresh request needs the normal authority for that project and may cost
+extra. Old readers can report `claimed` past expiry. Check with the worker
+operator if you are unsure which reader you have.
+
+## What was reviewed?
 
 When you receive a review, use the request number, project and both commit IDs together. A newer dispatcher also stores the request number inside the review itself. A work-item review from an older worker may match both commits yet lack that number. You can read its findings, but you cannot establish which request produced them. Briefs already carry the request number in the subject. A disagreement about the work item, model, target or stored result is a reason to pause. Keep both receipts when reporting a disagreement.
 

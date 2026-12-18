@@ -612,7 +612,7 @@ def test_failure_diagnostics_omit_free_text_and_non_codes():
 
 @pytest.mark.parametrize("claimed", [False, True])
 def test_expired_request_stops_waiting_without_assuming_worker_is_idle(
-    claimed, capsys, checkout, vm
+    claimed, capsys, checkout, vm, monkeypatch
 ):
     from agent_notes.dispatcher.service import _orphaned_requests
 
@@ -623,11 +623,22 @@ def test_expired_request_stops_waiting_without_assuming_worker_is_idle(
         assert parsed.func(parsed) == 0
         return capsys.readouterr().out
 
+    def skew(days):
+        from datetime import datetime, timedelta
+
+        class Skewed(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(tz) + timedelta(days=days)
+
+        monkeypatch.setattr(review_cli, "datetime", Skewed)
+
     def both():
         show = _cli(capsys, "review", "show", str(rid), "--json")[1]
         listing = _cli(capsys, "review", "list", "--mine", "--json")[1]
         (row,) = listing["requests"]
         assert row["request_id"] == rid
+        assert "delivery_expired" not in show["request"]
         assert row["outcome"] == show["outcome"]
         assert row["status"] == show["status"] == show["outcome"]["delivery"]
         return show
@@ -635,7 +646,10 @@ def test_expired_request_stops_waiting_without_assuming_worker_is_idle(
     _push(checkout["repo"])
     worker = f"{vm}-target"
     claimer = f"{worker}/dispatcher"
-    rid = _request(capsys, "--on", worker, "--json")[1]["request_id"]
+    skew(8)
+    receipt = _request(capsys, "--on", worker, "--json")[1]
+    assert receipt["outcome"]["delivery"] == "queued"
+    rid = receipt["request_id"]
     if claimed:
         (request,) = m.claim_requests(worker)
         assert request["id"] == rid
@@ -650,6 +664,7 @@ def test_expired_request_stops_waiting_without_assuming_worker_is_idle(
         )
         conn.commit()
     assert m.claim_requests(worker) == _orphaned_requests(claimer) == []
+    skew(-1)
     before = m.get_message(rid)
     current = both()
     assert current["status"] == "expired"
@@ -660,6 +675,9 @@ def test_expired_request_stops_waiting_without_assuming_worker_is_idle(
         assert "No reply yet" not in rendered
         assert "expired" in rendered and "Do not resend" in rendered
         assert "receipt" in rendered and "worker" in rendered
+        assert ("No claim is recorded" in rendered) == (not claimed)
+        assert ("still finish" in rendered) == claimed
+        assert f"review show {rid} --json" in rendered
     assert m.get_message(rid) == before
     if claimed:
         reply = m.reply(
@@ -714,18 +732,43 @@ def test_warn_on_shortened_standalone_scope(capsys, checkout, vm, title, brief, 
     else:
         (notice,) = out["warnings"]
         assert f"shortened the {warning}." in notice
-        assert "Do not resend" in notice
+        assert f"review show {out['request_id']} --json" in notice
         assert "δ" not in notice
     assert len(m.list_requests(checkout["ws"], from_session=checkout["session"])) == 1
 
 
 def test_timeout_preserves_shortening_warning(capsys, checkout, vm, monkeypatch):
-    _push(checkout["repo"])
     monkeypatch.setattr(m, "await_message", lambda *args, **kwargs: None)
     code, out = _request(
-        capsys, "--on", vm, "--wait", "1", "--json", "--title", "T", "--brief", "δ" * 8193
+        capsys,
+        "--on",
+        vm,
+        "--wait",
+        "1",
+        "--json",
+        "--allow-unpushed",
+        "--title",
+        "T",
+        "--brief",
+        "δ" * 8193,
     )
     assert code == 2
     assert out["error"]["retryable"] is False
     assert "shortened the brief." in out["error"]["message"]
+    assert "head is not pushed" in out["error"]["message"]
+    assert out["error"]["message"].count("Do not resend") == 1
     assert "δ" not in out["error"]["message"]
+
+
+def test_default_commit_summary_reports_omitted_subjects(capsys, checkout, vm, monkeypatch):
+    _push(checkout["repo"])
+    monkeypatch.setattr(review_cli, "_LOG_LINES", 1)
+    worker = f"{vm}-worker"
+    assert not _request(capsys, "--on", worker, "--json")[1]["warnings"]
+    _git(checkout["repo"], "commit", "-qm", "More work", "--allow-empty")
+    _push(checkout["repo"])
+    receipt = _request(capsys, "--on", worker, "--json")[1]
+    assert receipt["request"]["payload"]["brief"] == "Commits under review:\n- More work"
+    assert "commit summary" in receipt["warnings"][0]
+    explicit = _request(capsys, "--on", worker, "--brief", "Check both.", "--json")[1]
+    assert not explicit["warnings"]

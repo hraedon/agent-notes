@@ -636,10 +636,14 @@ def send_message(
     return msg
 
 
-def get_message(message_id: int) -> dict | None:
+def get_message(message_id: int, *, with_expiry: bool = False) -> dict | None:
+    """Optionally report eligibility against the same clock used to claim requests."""
+    columns = _MESSAGE_COLUMNS
+    if with_expiry:
+        columns += ", expires_at <= now() AS delivery_expired"
     with _conn() as conn:
         row = conn.execute(
-            f"SELECT {_MESSAGE_COLUMNS} FROM agent_messages WHERE id = %s",  # noqa: S608
+            f"SELECT {columns} FROM agent_messages WHERE id = %s",  # noqa: S608
             (message_id,),
         ).fetchone()
     return dict(row) if row else None
@@ -1184,6 +1188,7 @@ def list_requests(
     job: str | None = None,
     from_session: str | None = None,
     limit: int = 20,
+    with_expiry: bool = False,
 ) -> list[dict]:
     """Recent ``request`` rows, newest first, each with ``reply_id`` (or None)."""
     conditions = ["m.kind = 'request'", "m.workspace_id = %s"]
@@ -1195,6 +1200,8 @@ def list_requests(
         conditions.append("m.from_session = %s")
         params.append(from_session)
     columns = ", ".join(f"m.{c.strip()}" for c in _MESSAGE_COLUMNS.split(","))
+    if with_expiry:
+        columns += ", m.expires_at <= now() AS delivery_expired"
     with _conn() as conn:
         rows = conn.execute(
             f"""
