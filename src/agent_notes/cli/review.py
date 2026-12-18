@@ -388,12 +388,20 @@ def _describe(outcome: dict, *, inspected: bool = False) -> str:
     show = f"agent-notes review show {outcome['request_id']}"
     details = f"Full record in {show} --json."
     if outcome["execution"] == "failed":
-        if outcome["error_code"] == "REVIEW_ATTEMPT_CONFLICT":
-            return (
-                "REVIEW_ATTEMPT_CONFLICT. No verified verdict. A review attempt already exists. "
-                f"Check the earlier request and its status before trying again. {details}"
-            )
         code = outcome["error_code"]
+        if code in ("JOB_INTERRUPTED", "REVIEW_ATTEMPT_CONFLICT"):
+            notice = (
+                "JOB_INTERRUPTED. Result delivery stopped. The worker won't send a second reply."
+                if code == "JOB_INTERRUPTED"
+                else "REVIEW_ATTEMPT_CONFLICT. Check the earlier request for this review."
+            )
+            return (
+                f"{notice} No verified verdict. The review may still be running or the worker "
+                "may have saved a result. Keep the original receipt and request ID. "
+                "Ask the worker operator to check the process, attempt journal and temporary "
+                "checkout privately. Do not resend, approve or clean up. A new review may cost "
+                f"extra. Use {show} --json for this request."
+            )
         label = ""
         if isinstance(code, str) and re.fullmatch(r"REVIEW_[A-Z0-9_]{1,57}", code):
             label = f" Worker error {code}."

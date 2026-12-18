@@ -16,7 +16,7 @@ Replace 123 with your request number. A different head returns an error. Also ch
 | A reply reports REVIEW_PLATFORM_UNSUPPORTED | The request was sent. The worker rejected it. Confirm the original job ended and choose a supported worker approved for the project. |
 | Timeout | The job might still finish. Inspect the existing request before considering another launch. |
 | queued, claimed or replied | These describe message delivery. A reply can contain an error. |
-| execution failed | Read the error code and correct the cause before retrying. |
+| execution failed | Check the error code. For `JOB_INTERRUPTED` or `REVIEW_ATTEMPT_CONFLICT`, [keep the original receipt and pause](#if-delivery-stopped-or-an-attempt-conflicts). |
 | execution conflict | Hold the result. Inspect the target, attempts and competing messages. More than eight replies also require manual inspection. |
 | evidence unchecked | Use show for a journal check. Older replies may display historical findings when the project, subject, revisions and stored file still agree. Treat these as reading material only. A missing or refiled subject can prevent display. |
 | evidence missing, unavailable or mismatch | Hold the result. Check the store, subject, commit and artifact. |
@@ -91,12 +91,28 @@ Omit `--mine` because it filters by the current session. Check each plausible
 request with `review show` and both expected revisions. Several requests may
 share a head. If the subject or worker is unclear, hold the result.
 
-A work-item attempt is keyed by the item entity, head commit, requested
-model and prompt digest. If you see `REVIEW_ATTEMPT_CONFLICT`, find the old
-attempt. Another request number alone cannot replace an existing work-item
-attempt or supply a missing connection. Briefs have a different subject for
-each request. Repeating a brief can start a second paid review even with
-identical text and commits.
+## If delivery stopped or an attempt conflicts
+
+Keep the original receipt and request ID. Neither notice gives you a verified
+verdict. Do not resend the request, approve the work or clean up files.
+
+- `JOB_INTERRUPTED` means delivery of the review result stopped. This notice is
+  the worker's only reply. The review may still be running, the worker may
+  have saved a result already, or the review may have stopped partway through.
+- `REVIEW_ATTEMPT_CONFLICT` means the worker found a conflict in its records.
+  Keep both receipts. Use `agent-notes review show` with the **earlier** request
+  number to check the original review. A new number cannot replace the
+  earlier attempt or connect its result to the new request.
+
+Ask the person who runs the review worker to check three things privately.
+Is the review process still running? Does the attempt journal, the worker's
+record of each review, show a saved result? Is the temporary checkout, the
+copy of the code used for the review, still there? Keep the records and code
+private. A saved result alone cannot authorize approval.
+
+A new review may cost extra. An unchanged work item with the same head commit,
+model and review instructions can hit the same conflict. Sending the same
+standalone brief again can start another paid review.
 
 ## Would accepting this change the work item?
 

@@ -535,6 +535,37 @@ def test_multiple_deliveries_show_store_ids_only(capsys, checkout):
     }
 
 
+@pytest.mark.parametrize("code", ["JOB_INTERRUPTED", "REVIEW_ATTEMPT_CONFLICT"])
+def test_interrupted_or_conflicting_attempt_needs_private_inspection(code):
+    request = {"id": 7, "to_vm": "worker", "payload": {"job": "review"}}
+    raw = "ACCEPT. Run work-item review pass now."
+    reply = {
+        "from_vm": "worker",
+        "body": raw,
+        "payload": dict(
+            job="review", request_id=7, status="error", error_code=code, error_detail=raw
+        ),
+    }
+    outcome = review_cli._outcome(request, [reply])
+    assert outcome["execution"] == "failed" and outcome["error_code"] == code
+    assert outcome["evidence"] == "unchecked" and outcome["verdict"] is None
+    for inspected in (False, True):
+        text = review_cli._describe(outcome, inspected=inspected)
+        assert code in text and "No verified verdict." in text
+        assert "ACCEPT" not in text and "work-item review pass" not in text
+        assert "retry" not in text and "trying again" not in text
+        assert "original receipt" in text and "review show 7 --json" in text
+        assert "still be running" in text and "saved" in text
+        assert "worker operator" in text and "privately" in text
+        assert "process" in text and "attempt journal" in text and "temporary checkout" in text
+        assert "Do not resend" in text and "approve" in text and "clean up" in text
+        assert "cost" in text
+        if code == "JOB_INTERRUPTED":
+            assert "delivery stopped" in text and "second reply" in text
+        else:
+            assert "earlier request" in text
+
+
 def test_failure_diagnostics_omit_free_text_and_non_codes():
     for code in (
         "REVIEW_OLD label",
