@@ -308,10 +308,12 @@ def cmd_review_request(args: argparse.Namespace) -> int:
 def _status(request: dict, reply_id: int | None) -> str:
     if reply_id is not None:
         return "replied"
-    if request["claimed_by"] is not None:
-        return "claimed"
+    # The dispatcher neither claims nor recovers expired requests. An
+    # existing claim is history, not evidence that a worker is still active.
     if request["expires_at"] <= datetime.now(timezone.utc):
         return "expired"
+    if request["claimed_by"] is not None:
+        return "claimed"
     return "queued"
 
 
@@ -324,7 +326,8 @@ def _outcome(request: dict, replies: list[dict]) -> dict:
     result = dict(
         version=1,
         request_id=request["id"],
-        delivery=_status(request, 1 if replies else None),
+        # A list row can retain its reply ID after the metadata was pruned.
+        delivery=_status(request, 1 if replies else request.get("reply_id")),
         execution="unknown",
         verdict=None,
         recommendation=None,
@@ -421,6 +424,13 @@ def _describe(outcome: dict, *, inspected: bool = False) -> str:
         return (
             f"Review evidence matched the journal for this request. {recommendation} "
             "This lookup does not change work-item state."
+        )
+    if outcome["delivery"] == "expired":
+        return (
+            "The request expired without a recorded reply. No verified verdict. "
+            "The worker might still finish or have saved a result. Keep the original receipt. "
+            "Ask the worker operator to check the process and review history privately. "
+            "Do not resend, approve or clean up."
         )
     if outcome["delivery"] != "replied":
         return f"No reply yet. No verified verdict. Check the request with {show}."
@@ -656,7 +666,9 @@ def cmd_review_show(args: argparse.Namespace) -> int:
     ):
         return emit_error(
             "NOT_FOUND",
-            f"no request #{args.id} in this workspace. Check the number and original workspace.",
+            f"no request #{args.id} in this workspace. Check the number and original workspace. "
+            "An expired request may have been removed. Keep the receipt and check the worker's "
+            "review history before deciding what to do. Do not resend.",
             use_json=args.json,
             exit_code=EXIT_NOT_FOUND,
         )
@@ -664,8 +676,8 @@ def cmd_review_show(args: argparse.Namespace) -> int:
         r for r in messaging.replies_to(args.id) if r["workspace_id"] == request["workspace_id"]
     ]
     reply = replies[0] if replies else None
-    status = _status(request, reply["id"] if reply else None)
     outcome = _outcome(request, replies)
+    status = outcome["delivery"]
     if len(replies) > 1:
         outcome["deliveries"] = [
             {
@@ -780,12 +792,13 @@ def cmd_review_list(args: argparse.Namespace) -> int:
     items = []
     for row in rows:
         payload = messaging.payload_of(row)
+        outcome = _outcome(row, metadata.get(row["id"], []))
         items.append(
             {
                 "request_id": row["id"],
-                "status": _status(row, row["reply_id"]),
+                "status": outcome["delivery"],
                 "reply_id": row["reply_id"],
-                "outcome": _outcome(row, metadata.get(row["id"], [])),
+                "outcome": outcome,
                 "from_session": row["from_session"],
                 "to_vm": row["to_vm"],
                 "project": payload.get("project"),
@@ -807,7 +820,7 @@ def cmd_review_list(args: argparse.Namespace) -> int:
             f"#{item['request_id']}  {item['status']:<8} {item['project']}  "
             f"{str(item['head'])[:12]} -> {item['to_vm']}  {item['title'] or ''}"
         )
-        if item["reply_id"]:
+        if item["reply_id"] or item["status"] == "expired":
             print(_describe(item["outcome"]))
     return EXIT_SUCCESS
 

@@ -608,3 +608,88 @@ def test_failure_diagnostics_omit_free_text_and_non_codes():
         assert "Worker error" not in output
         assert "Review failed. No verified verdict." in output
         assert "review show 7 --json" in output
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+def test_expired_request_stops_waiting_without_assuming_worker_is_idle(
+    claimed, capsys, checkout, vm
+):
+    from agent_notes.dispatcher.service import _orphaned_requests
+
+    def text(*args):
+        parser = argparse.ArgumentParser()
+        review_cli.register_review_parsers(parser.add_subparsers(dest="command"))
+        parsed = parser.parse_args(["review", *args])
+        assert parsed.func(parsed) == 0
+        return capsys.readouterr().out
+
+    def both():
+        show = _cli(capsys, "review", "show", str(rid), "--json")[1]
+        listing = _cli(capsys, "review", "list", "--mine", "--json")[1]
+        (row,) = listing["requests"]
+        assert row["request_id"] == rid
+        assert row["outcome"] == show["outcome"]
+        assert row["status"] == show["status"] == show["outcome"]["delivery"]
+        return show
+
+    _push(checkout["repo"])
+    worker = f"{vm}-target"
+    claimer = f"{worker}/dispatcher"
+    rid = _request(capsys, "--on", worker, "--json")[1]["request_id"]
+    if claimed:
+        (request,) = m.claim_requests(worker)
+        assert request["id"] == rid
+        assert [r["id"] for r in _orphaned_requests(claimer)] == [rid]
+    assert both()["status"] == ("claimed" if claimed else "queued")
+    assert "No reply yet" in text("show", str(rid))
+
+    with coredb._conn() as conn:
+        conn.execute(
+            "UPDATE agent_messages SET expires_at = now() - interval '1 second' WHERE id = %s",
+            (rid,),
+        )
+        conn.commit()
+    assert m.claim_requests(worker) == _orphaned_requests(claimer) == []
+    before = m.get_message(rid)
+    current = both()
+    assert current["status"] == "expired"
+    assert current["outcome"]["execution"] == "unknown"
+    assert current["outcome"]["evidence"] == "unchecked"
+    assert current["outcome"]["verdict"] is current["reply"] is None
+    for rendered in (text("show", str(rid)), text("list", "--mine")):
+        assert "No reply yet" not in rendered
+        assert "expired" in rendered and "Do not resend" in rendered
+        assert "receipt" in rendered and "worker" in rendered
+    assert m.get_message(rid) == before
+    if claimed:
+        reply = m.reply(
+            rid,
+            from_vm=worker,
+            body="Finished after expiry",
+            payload=dict(
+                job="review", request_id=rid, status="error", error_code="JOB_INTERRUPTED"
+            ),
+        )
+        late = both()
+        assert late["status"] == "replied"
+        assert late["reply"]["id"] == reply["id"]
+        assert late["outcome"]["execution"] == "failed"
+        assert "JOB_INTERRUPTED" in text("show", str(rid))
+        assert m.get_message(reply["id"])["claimed_by"] is None
+
+
+def test_expiry_does_not_hide_a_listed_reply_with_pruned_metadata():
+    from datetime import datetime, timezone
+
+    row = {
+        "id": 7,
+        "payload": {"job": "review"},
+        "reply_id": 8,
+        "claimed_by": "worker",
+        "expires_at": datetime(2000, 1, 1, tzinfo=timezone.utc),
+    }
+    missing = review_cli._outcome(row, [])
+    assert missing["delivery"] == "replied"
+    assert missing["execution"] == "unknown" and missing["evidence"] == "unchecked"
+    assert missing["verdict"] is None
+    assert "No verified verdict" in review_cli._describe(missing)

@@ -16,11 +16,21 @@ Replace 123 with your request number. A different head returns an error. Also ch
 | A reply reports REVIEW_PLATFORM_UNSUPPORTED | The request was sent. The worker rejected it. Confirm the original job ended and choose a supported worker approved for the project. |
 | Timeout | The request was sent. Keep its number and repeat only the lookup with `review show`. The job might still finish. `retryable` is false because repeating `review request` can start a second paid review. |
 | queued, claimed or replied | These describe message delivery. A reply can contain an error. |
+| expired without a reply | Stop waiting. Keep the original receipt. Ask the worker operator to check the process and review history privately. Do not resend or approve. |
+| request missing | Confirm the number and original workspace. An old request can be removed even while a reply or saved result remains. Hold the decision. |
 | execution failed | Check the error code. For `JOB_INTERRUPTED` or `REVIEW_ATTEMPT_CONFLICT`, [keep the original receipt and pause](#if-the-worker-replied-without-a-result-or-an-attempt-conflicts). |
 | execution conflict | Hold the result. Inspect the target, attempts and competing messages. More than eight replies also require manual inspection. |
 | evidence unchecked | Use show for a journal check. Older replies may display historical findings when the project, subject, revisions and stored file still agree. Treat these as reading material only. A missing or refiled subject can prevent display. |
 | evidence missing, unavailable or mismatch | Hold the result. Check the store, subject, commit and artifact. |
 | evidence matched | Read the verdict and recommendation. A store_only recommendation records findings only. Any transition is a separate command with its own eligibility and independence checks. A change request still needs attention. |
+
+**Timeout and expiry have different clocks.** A timeout ends the command's wait.
+A request normally expires seven days after submission. The dispatcher skips
+expired requests even when a worker claimed one before it expired. A worker
+can still be active or have stored a result. While both records remain, a
+reply takes precedence in the lookup. The reader uses its local clock to
+compare timestamps. If clocks disagree, check with the worker operator.
+After removal a request lookup cannot establish whether a review ran.
 
 When you receive a review, use the request number, project and both commit IDs together. A newer dispatcher also stores the request number inside the review itself. A work-item review from an older worker may match both commits yet lack that number. You can read its findings, but you cannot establish which request produced them. Briefs already carry the request number in the subject. A disagreement about the work item, model, target or stored result is a reason to pause. Keep both receipts when reporting a disagreement.
 

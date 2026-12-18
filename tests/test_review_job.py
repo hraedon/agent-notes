@@ -1080,3 +1080,25 @@ def test_requirement_is_compared_in_full(
     legacy = {k: v for k, v in payload.items() if k != "submitted_text_sha256"}
     assert _requirements_match(legacy, artifact) is (same and not shortened)
     assert WorkItemModel.get_work_item(pid, item)["status"] == "in_review"
+
+
+def test_later_request_expiry_preserves_a_verified_review(ws, vm, project, repos, capsys):
+    repos.push()
+    req, _ = _request(ws, vm, project, repos)
+    _run(vm, FakeRunner())
+
+    def inspect():
+        return _review_cli(capsys, "show", str(req["id"]))
+
+    initial = inspect()
+    assert initial["outcome"]["evidence"] == "matched"
+    with coredb._conn() as conn:
+        conn.execute(
+            "UPDATE agent_messages SET expires_at = now() - interval '1 second' WHERE id = %s",
+            (req["id"],),
+        )
+        conn.commit()
+    later = inspect()
+    assert later["status"] == "replied"
+    for key in ("outcome", "reply", "attempt", "artifact"):
+        assert later[key] == initial[key]
