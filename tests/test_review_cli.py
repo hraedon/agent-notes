@@ -788,8 +788,11 @@ def test_default_commit_summary_reports_omitted_subjects(capsys, checkout, vm, m
         (b"Co\xfbts\n", "cp1252", "cp1252", "Coûts\n"),
         (b"Check the full amount: \x80", "cp1252", "", None),
         (b"Private instructions \xff", "utf-8", "utf-8:replace", None),
+        (b"", "cp1252", "", None),
+        (b" \t\r\n", "utf-8", "", None),
+        (b"V\0a\0l\0u\0e\0", "cp1252", "", None),
     ],
-    ids=["symbols", "newlines", "ascii", "explicit", "invalid", "lossy"],
+    ids=["symbols", "newlines", "ascii", "explicit", "invalid", "lossy", "empty", "blank", "nul"],
 )
 def test_review_pipe_decodes_the_original_or_stops(
     capsys, checkout, monkeypatch, vm, data, current, setting, expected
@@ -801,7 +804,7 @@ def test_review_pipe_decodes_the_original_or_stops(
         monkeypatch.setenv("PYTHONIOENCODING", setting)
     else:
         monkeypatch.delenv("PYTHONIOENCODING", raising=False)
-    stream = io.TextIOWrapper(io.BytesIO(data), encoding=current, errors="replace")
+    stream = io.TextIOWrapper(io.BytesIO(data), encoding=current, errors="replace", newline="\n")
     monkeypatch.setattr(sys, "stdin", stream)
     code, out = _request(
         capsys, "--on", f"{vm}-worker", "--allow-unpushed", "--brief", "-", "--json"

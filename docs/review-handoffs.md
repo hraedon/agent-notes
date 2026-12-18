@@ -39,8 +39,9 @@ otherwise change a comparison sign such as ≥ before a review even starts.
 This sender reads redirected input as UTF-8 by default. If your source
 uses another encoding, set `PYTHONIOENCODING` for this invocation to match
 it. Unreadable input stops the request before it enters the queue, even
-with a replacement error handler. The terminal and literal arguments are
-unchanged. Check the text at the source too. A shell may already have
+with a replacement error handler. An empty pipe, only whitespace or a NUL
+also stops the request. If the commit summary is what you want, omit
+`--brief`. Literal arguments and the console encoding are unchanged. Check the text at the source too. A shell may already have
 changed a character or added a final newline. Input uses normal text-mode
 line endings, so CRLF and lone CR become LF.
 

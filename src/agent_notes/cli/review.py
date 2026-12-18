@@ -99,8 +99,13 @@ def _review_brief(value: str) -> str:
         # Respect an explicit input codec, but never replace or discard unreadable bytes.
         codec = os.environ.get("PYTHONIOENCODING", "").partition(":")[0]
         explicit = codec and not sys.flags.ignore_environment
-        stream.reconfigure(encoding=stream.encoding if explicit else "utf-8", errors="strict")
-    return stream.read()
+        stream.reconfigure(
+            encoding=stream.encoding if explicit else "utf-8", errors="strict", newline=None
+        )
+    text = stream.read()
+    if not text.strip() or "\0" in text:
+        raise ValueError("empty or invalid piped brief")
+    return text
 
 
 def _default_subject(cwd: str, base_sha: str, head_sha: str) -> tuple[str, str, bool]:
@@ -204,7 +209,8 @@ def cmd_review_request(args: argparse.Namespace) -> int:
             return emit_error(
                 "VALIDATION_FAILED",
                 "Could not read the review brief. Nothing was sent. "
-                "Check the pipe and send UTF-8, or set PYTHONIOENCODING to the source encoding.",
+                "Pipe non-empty UTF-8 text without NULs, or set PYTHONIOENCODING to the source "
+                "encoding. Omit --brief to use the commit summary.",
                 use_json=use_json,
                 exit_code=EXIT_CONFLICT,
             )
