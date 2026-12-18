@@ -356,6 +356,20 @@ def test_model_and_credentials_come_from_the_environment(monkeypatch):
     assert runner.credentials == {"CLAUDE_CODE_OAUTH_TOKEN": "not-a-real-token"}
 
 
+def _review_cli(capsys, *argv):
+    import argparse
+
+    from agent_notes.cli.review import register_review_parsers
+
+    parser = argparse.ArgumentParser()
+    register_review_parsers(parser.add_subparsers(dest="command"))
+    args = parser.parse_args(["review", *argv, "--json"])
+    rc = args.func(args)
+    output = capsys.readouterr().out
+    assert rc == 0, output
+    return json.loads(output)
+
+
 def test_review_show_returns_the_stored_artifact(ws, vm, project, repos, capsys):
     import argparse
 
@@ -699,3 +713,82 @@ def test_show_reads_bound_attempt_and_filters_workspace(
     monkeypatch.setattr(review, "resolve_caller", lambda *a, **kw: SimpleNamespace(workspace_id=-1))
     assert review.cmd_review_show(args) == 2
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "NOT_FOUND"
+
+
+@pytest.mark.parametrize("legacy", ["reply", "work-item", "minimal"])
+def test_historical_findings_remain_readable_without_verdict(
+    ws, vm, project, repos, act_as, capsys, monkeypatch, legacy
+):
+    act_as("agent:codex", GPT)
+    repos.push()
+    if legacy == "work-item":
+        _in_review(ws, project, "RJ-88")
+        req, _ = _request(ws, vm, project, repos, work_item="RJ-88", model=CLAUDE)
+    else:
+        req, _ = _request(ws, vm, project, repos, model=CLAUDE)
+    _run(vm, FakeRunner(model=CLAUDE))
+    reply = _reply(req["id"])
+    assert reply["payload"]["status"] == "ok"
+    if legacy == "reply":
+        for field in ("base_sha", "head_sha"):
+            del reply["payload"][field]
+    elif legacy == "minimal":
+        reply["payload"] = {"attempt_id": reply["payload"]["attempt_id"]}
+    monkeypatch.setattr(m, "replies_to", lambda _id: [reply])
+    shown = _review_cli(capsys, "show", str(req["id"]))
+    assert shown["outcome"]["evidence"] == "unchecked"
+    assert shown["outcome"]["verdict"] is shown["outcome"]["recommendation"] is None
+    assert shown["artifact"]["result"]["verdict"] == "accept"
+    assert shown["attempt"]["head_sha"] == repos.head
+    reply["payload"]["artifact_digest"] = "0" * 64
+    refused = _review_cli(capsys, "show", str(req["id"]))
+    assert refused["outcome"]["evidence"] == "mismatch"
+    assert refused["artifact"] is None and refused["outcome"]["verdict"] is None
+    reply["from_vm"] = "other"
+    assert _review_cli(capsys, "show", str(req["id"]))["artifact"] is None
+
+
+def test_request_item_through_dispatch_and_show(
+    ws, vm, project, repos, act_as, capsys, monkeypatch
+):
+    act_as("agent:codex", GPT)
+    wi = _in_review(ws, project, "RJ-89")
+    repos.push()
+    monkeypatch.chdir(repos.requester)
+    monkeypatch.setenv("AGENT_NOTES_VM", "requestbox")
+    monkeypatch.setenv(m.SESSION_ENV, f"requestbox/codex/{uuid.uuid4().hex}")
+    receipt = _review_cli(
+        capsys,
+        "request",
+        "--project",
+        project,
+        "--on",
+        vm,
+        "--work-item",
+        wi["identifier"],
+        "--base",
+        repos.base,
+        "--head",
+        "HEAD",
+        "--reviewer",
+        "claude",
+        "--model",
+        CLAUDE,
+    )
+    request = m.get_message(receipt["request_id"])
+    assert request["payload"]["work_item_entity_id"] == wi["entity_id"]
+    _run(vm, FakeRunner(model=CLAUDE))
+    shown = _review_cli(
+        capsys, "show", str(receipt["request_id"]), "--expect-base", receipt["base"]["sha"]
+    )
+    assert shown["outcome"]["evidence"] == "matched", shown["reply"]["body"]
+    assert shown["outcome"]["verdict"] == "accept"
+
+
+def test_dispatch_failure_has_no_verified_verdict(ws, vm, project, repos, capsys):
+    req, _ = _request(ws, vm, project, repos, work_item=7)
+    _run(vm, FakeRunner())
+    shown = _review_cli(capsys, "show", str(req["id"]))
+    assert shown["outcome"]["execution"] == "failed", shown["reply"]["body"]
+    assert shown["outcome"]["error_code"] == rj.REQUEST_INVALID
+    assert shown["outcome"]["verdict"] is shown["artifact"] is None

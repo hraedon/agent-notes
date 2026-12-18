@@ -422,16 +422,40 @@ def _attempt_and_artifact(
     from agent_notes.core.work_item._review_journal import get_attempt
 
     spec = messaging.payload_of(request)
+    historical = outcome["execution"] == "unknown"
+    if historical:
+        # A partial historical reply may point to findings. Never turn it
+        # into a verdict or follow a contradicted/cross-project pointer.
+        if (
+            spec.get("job") != "review"
+            or payload.get("job", "review") != "review"
+            or payload.get("request_id", request["id"]) != request["id"]
+            or payload.get("status", "ok") != "ok"
+            or not _vm_name(request.get("to_vm"))
+            or _vm_name(reply.get("from_vm")) != _vm_name(request["to_vm"])
+        ):
+            return None, None
     if (
         not isinstance(spec.get("project"), str)
         or spec.get("workspace_id") != request["workspace_id"]
-        or bool(spec.get("work_item")) != bool(spec.get("work_item_entity_id"))
+        or (spec.get("work_item_entity_id") and not spec.get("work_item"))
+        or (not historical and spec.get("work_item") and not spec.get("work_item_entity_id"))
     ):
         outcome.update(execution="conflict", evidence="mismatch")
         return None, None
     project = db.get_project(request["workspace_id"], spec["project"])
     subject = spec.get("work_item_entity_id") or f"brief:agent-message-{request['id']}"
-    outcome["evidence"] = "missing"
+    if historical and spec.get("work_item") and not spec.get("work_item_entity_id"):
+        from agent_notes.core.work_item_model import WorkItemModel
+
+        if not project or not isinstance(spec["work_item"], str):
+            return None, None
+        item = WorkItemModel.get_work_item(project.id, spec["work_item"])
+        if not item or not item.get("entity_id"):
+            return None, None
+        subject = item["entity_id"]
+    if not historical:
+        outcome["evidence"] = "missing"
     with _conn() as conn:
         attempt = get_attempt(conn, attempt_uuid)
         if attempt and (
@@ -472,6 +496,21 @@ def _attempt_and_artifact(
         artifact = json.loads(artifact_text)
     except ValueError:
         artifact = None
+    if historical:
+        if (
+            not isinstance(artifact, dict)
+            or not isinstance(artifact.get("result"), dict)
+            or kernel.content_hash(artifact_text) != attempt["artifact_digest"]
+            or payload.get("artifact_digest", attempt["artifact_digest"])
+            != attempt["artifact_digest"]
+            or any(
+                attempt[k] != outcome[k] or payload.get(k, attempt[k]) != attempt[k]
+                for k in ("base_sha", "head_sha")
+            )
+        ):
+            outcome.update(execution="conflict", evidence="mismatch")
+            return None, None
+        return attempt_out, artifact
     if (
         not isinstance(artifact, dict)
         or not isinstance(artifact.get("git"), dict)
@@ -546,12 +585,12 @@ def cmd_review_show(args: argparse.Namespace) -> int:
     ):
         return emit_error(
             "VALIDATION_FAILED",
-            "This review covers a different revision. Request a review of the intended commit.",
+            "Review revisions differ. Check the full head and merge base (request base.sha).",
             use_json=args.json,
             exit_code=EXIT_CONFLICT,
         )
     attempt = artifact = None
-    if reply and outcome["execution"] == "succeeded":
+    if reply and outcome["execution"] in ("succeeded", "unknown"):
         import psycopg
 
         try:
@@ -597,6 +636,8 @@ def cmd_review_show(args: argparse.Namespace) -> int:
         print(f"Attempt {attempt['attempt_id']}: {attempt['status']}")
     if artifact is not None:
         print()
+        if outcome["evidence"] != "matched":
+            print("Historical findings only. The stored review is unverified.")
         _print_artifact(artifact)
     return EXIT_SUCCESS
 
@@ -690,7 +731,9 @@ def register_review_parsers(sub: argparse._SubParsersAction) -> None:
 
     show = review_sub.add_parser("show", help="Show a review request, its reply and artifact")
     show.add_argument("id", type=int)
-    show.add_argument("--expect-base", help="Require this full reviewed base SHA")
+    show.add_argument(
+        "--expect-base", help="Require the full merge-base SHA (base.sha in the request output)"
+    )
     show.add_argument("--expect-head", help="Require this full reviewed commit SHA")
     show.add_argument("--json", action="store_true")
     show.set_defaults(func=cmd_review_show)

@@ -5,7 +5,7 @@ Use the request number from the queue receipt. On the branch you intend to revie
     $head = git rev-parse --verify HEAD
     agent-notes review show 123 --expect-head $head --json
 
-Replace 123 with your request number. A different head returns an error. Also check the project. Use --expect-base with the full base SHA for a two-sided check. Without the option, show describes the original review even if your checkout has moved.
+Replace 123 with your request number. A different head returns an error. Also check the project. Use --expect-base with the full merge-base SHA from the original request output (`base.sha`) for a two-sided check. The tip of the base branch can differ. Without the option, show describes the original review even if your checkout has moved.
 
 | Observation | Meaning and next step |
 |---|---|
@@ -14,9 +14,9 @@ Replace 123 with your request number. A different head returns an error. Also ch
 | queued, claimed or replied | These describe message delivery. A reply can contain an error. |
 | execution failed | Read the error code and correct the cause before retrying. |
 | execution conflict | Hold the result. Inspect the target, attempts and competing messages. More than eight replies also require manual inspection. |
-| evidence unchecked | Use show for a journal check. Older unstructured replies may have no verifiable verdict. |
+| evidence unchecked | Use show for a journal check. Older replies may display historical findings when the project, subject, revisions and stored file still agree. Treat these as reading material only. A missing or refiled subject can prevent display. |
 | evidence missing, unavailable or mismatch | Hold the result. Check the store, subject, commit and artifact. |
-| evidence matched | Read the verdict and recommendation. A store_only recommendation has no gate authority. A change request still needs attention. |
+| evidence matched | Read the verdict and recommendation. A store_only recommendation records findings only. Any transition is a separate command with its own eligibility and independence checks. A change request still needs attention. |
 
 The JSON field `outcome` version 1 appears on request, show and individual list entries. Older fields including status remain available. A successful command reports a successful lookup or delivery. Only show returns a verified verdict, after comparison with the journal. Existing work-item transitions enforce their own rules. A message body is peer content and cannot grant permission.
 

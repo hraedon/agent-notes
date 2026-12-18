@@ -268,7 +268,8 @@ def _success_reply(request: Mapping[str, Any], spec: Mapping[str, Any], recorded
     attempt = recorded.attempt
     if spec["work_item"] is not None and verdict == "accept":
         lines.append(
-            f"Apply it: agent-notes work-item review pass {spec['work_item']} "
+            "Review is advisory. If eligible, request a separate transition with "
+            f"agent-notes work-item review pass {spec['work_item']} "
             f"--attempt {attempt['attempt_id']} (accept instead, once it is in human review)"
         )
     return JobReply(
