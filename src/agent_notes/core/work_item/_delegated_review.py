@@ -141,7 +141,9 @@ class ReviewRequest:
 
 BRIEF_ENTITY_PREFIX = "brief:"
 BRIEF_STATUS = "brief"
+# Wire limits for submitter and dispatcher, independent of standalone brief validation.
 MAX_REQUEST_TITLE_CHARS = 200
+MAX_REQUEST_BRIEF_BYTES = 16 * 1024
 MAX_BRIEF_TITLE_CHARS = 256
 MAX_BRIEF_BODY_BYTES = 16 * 1024
 
@@ -337,9 +339,10 @@ def _canonical_json(value: Any) -> bytes:
 def request_preview(title: str, brief: str) -> tuple[str, str]:
     """Use the same display limits at submission and when reconstructing that display."""
     data = brief.encode("utf-8")
-    if len(data) > MAX_BRIEF_BODY_BYTES:
+    if len(data) > MAX_REQUEST_BRIEF_BYTES:
         brief = (
-            data[: MAX_BRIEF_BODY_BYTES - 20].decode("utf-8", errors="ignore") + "\n...(truncated)"
+            data[: MAX_REQUEST_BRIEF_BYTES - 20].decode("utf-8", errors="ignore")
+            + "\n...(truncated)"
         )
     return title.strip()[:MAX_REQUEST_TITLE_CHARS], brief
 

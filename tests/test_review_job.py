@@ -1005,13 +1005,16 @@ def test_dispatch_failure_has_no_verified_verdict(ws, vm, project, repos, capsys
 @pytest.mark.parametrize(
     ("title", "body", "change", "same"),
     [
+        ("Empty body", "", None, True),
+        ("Newly short", "δ" * 9000, "Short", False),
+        ("Newly long", "Short", "δ" * 9000, False),
         ("A space at the end ", "Brief", None, True),
         ("Plan " + "é" * 201, "Brief", None, True),
         ("The full plan", "δ" * 9000 + " four", None, True),
         ("Keep the ending", "δ" * 9000 + " four", "δ" * 9000 + " five", False),
     ],
 )
-def test_shortened_requirement_is_compared_in_full(
+def test_requirement_is_compared_in_full(
     ws, vm, project, repos, act_as, capsys, monkeypatch, title, body, change, same
 ):
     from agent_notes.cli.review import _requirements_match
@@ -1051,8 +1054,11 @@ def test_shortened_requirement_is_compared_in_full(
         sort_keys=True,
         separators=(",", ":"),
     )
-    assert payload["submitted_text_sha256"] == hashlib.sha256(raw.encode()).hexdigest()
-    assert (payload["title"], payload["brief"]) != (f"{item}: {title}", body)
+    shortened = (payload["title"], payload["brief"]) != (f"{item}: {title}", body)
+    if shortened:
+        assert payload["submitted_text_sha256"] == hashlib.sha256(raw.encode()).hexdigest()
+    else:
+        assert "submitted_text_sha256" not in payload
     assert len(payload["title"]) <= 200 and len(payload["brief"].encode()) <= 16384
     if change:
         WorkItemModel.update_work_item(pid, item, body=change)
@@ -1060,11 +1066,17 @@ def test_shortened_requirement_is_compared_in_full(
     shown = _review_cli(capsys, "show", str(receipt["request_id"]))
     assert shown["outcome"]["evidence"] == "matched", shown["reply"]["body"]
     artifact = shown["artifact"]
-    assert artifact["dispatch_preview_sha256"] != artifact["dispatch_text_sha256"]
     assert _requirements_match(payload, artifact) is same
+    if "dispatch_preview_sha256" in artifact:
+        assert artifact["dispatch_preview_sha256"] != artifact["dispatch_text_sha256"]
+    if title == "Keep the ending":
+        visible = dict(title=payload["title"], brief=payload["brief"])
+        display = json.dumps(visible, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        assert artifact["dispatch_preview_sha256"] == hashlib.sha256(display.encode()).hexdigest()
+        assert artifact["dispatch_text_sha256"] != payload["submitted_text_sha256"]
     assert _requirements_match(dict(payload, title="Other"), artifact) is False
     assert _requirements_match(dict(payload, submitted_text_sha256=None), artifact) is False
     assert _requirements_match(payload, dict(artifact, dispatch_preview_sha256=None)) is False
     legacy = {k: v for k, v in payload.items() if k != "submitted_text_sha256"}
-    assert _requirements_match(legacy, artifact) is False
+    assert _requirements_match(legacy, artifact) is (same and not shortened)
     assert WorkItemModel.get_work_item(pid, item)["status"] == "in_review"

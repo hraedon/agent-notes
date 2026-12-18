@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Message-backed work-item reviews record a digest of the title and body
-  used by the reviewer. The text view of `review show` flags changed or
+  used to assemble the review prompt. The text view of `review show` flags changed or
   missing requirements evidence. Shortened requests support a separate
   comparison of the full text. If a title and body cannot be confirmed
   together the request stops before enqueue. The review gate is unchanged.

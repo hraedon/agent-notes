@@ -129,6 +129,16 @@ def test_unpushed_head_is_refused_unless_allowed(capsys, checkout):
     assert payload["brief"] == "Check the arithmetic.\nMore."
 
 
+def test_standalone_brief_is_bounded_at_utf8_boundary_without_a_work_item_digest(capsys, checkout):
+    _push(checkout["repo"])
+    before = "x" * (16384 - 21)
+    code, out = _request(capsys, "--brief", before + "δ" * 40, "--json")
+    assert code == 0
+    payload = m.get_message(out["request_id"])["payload"]
+    assert payload["brief"] == before + "\n...(truncated)"
+    assert payload["work_item"] is None and "submitted_text_sha256" not in payload
+
+
 def test_review_vm_comes_from_the_environment(capsys, checkout, monkeypatch):
     _push(checkout["repo"])
     monkeypatch.setattr(review_cli, "_windows", lambda: True)

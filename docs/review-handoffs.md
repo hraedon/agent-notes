@@ -28,11 +28,13 @@ When you receive a review, use the request number, project and both commit IDs t
 
 A work item can change while a request waits. The worker reads it again before sending it to the reviewer. A match with the journal establishes which review came back. Check the requirements separately. The text view of `review show` reports this comparison on matching work-item reviews. This view still displays the findings when the comparison is missing or fails. It withholds the verdict line in those cases. The command only looks up records.
 
+Look for `dispatch_text_sha256` in `review show --help` on the reader. Older readers can print a verdict without a text comparison. Use a reader with the check and retain the original submission. When the check is missing, examine the item history before acting.
+
 - If the texts match, check for later edits before using the review.
 - If they differ, hold the result for the original request. A newer sender and worker can compare the complete text even if only a shortened copy appears in the request. An older sender may have lost part of it. Check the full work item at review time against what you intended before deciding whether a new review is necessary.
 - If the worker omitted this check, compare the original and historical requirements by hand. There is no evidence of agreement in the missing field.
 
-A newer worker adds `artifact.dispatch_text_sha256` only to message-backed work-item reviews. The worker hashes the full title prefixed with the identifier and a colon and space, and the full body exactly as used to assemble the prompt. The worker's calculation preserves Unicode, whitespace and line endings before any sender-side display limits. The digest is an assertion by the worker. This adds no second copy of the text. Treat the digest as private too. It can disclose matches to guessed requirements.
+A newer worker adds `artifact.dispatch_text_sha256` only to message-backed work-item reviews. The worker hashes the full title prefixed with the identifier and a colon and space, and the full body before JSON quoting for the prompt. The worker's calculation preserves Unicode, whitespace and line endings before any sender-side display limits. The digest is an assertion by the worker. This adds no second copy of the text. Treat the digest as private too. It can disclose matches to guessed requirements.
 
 For scripts, compare the response from **show** against the agreed scope.
 
