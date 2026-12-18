@@ -2,13 +2,50 @@
 
 The request receipt tells you a job entered the queue. To find out how it ended, look it up and check which version of your work the reviewer saw. The steps here only read information. Applying a review or sharing a file is a separate choice.
 
-Use the request number from the queue receipt. On the branch you intend to review, run the following in PowerShell.
+| What do you have? | Where to start |
+|---|---|
+| An original request for a standalone brief | Look up that exact request. Compare the queued title and brief with your own instructions, including any shortening warnings. |
+| An original request about a work item | Look it up, [compare the requirements at dispatch](#did-the-worker-see-the-same-requirements) and check for later edits. A new reader cannot recreate a missing worker comparison. |
+| A timeout, partial output or lost receipt | [Recover the number](#if-the-sender-exited-or-the-wait-timed-out). Keep the error and any warnings. Do not submit again. |
 
-    $head = git rev-parse --verify HEAD
-    if ($LASTEXITCODE -ne 0) { throw "Check your checkout before relying on a review." }
-    agent-notes review show 123 --expect-head $head --json
+## Look up the submitted version
 
-Replace 123 with your request number. A different head returns an error. Also check the project. Use --expect-base with the full merge-base SHA from the original request output (`base.sha`) for a two-sided check. The tip of the base branch can differ. Without the option, show describes the original review even if your checkout has moved.
+Use the original project checkout and workspace with your own authorized session. Your **reader** is the copy of agent-notes doing the lookup. [Verify its installed build](#changing-installed-clients) against a trusted release or source before running it. The version number alone can be misleading. Substitute the full path to that copy in PowerShell. This first check uses local help only.
+
+```powershell
+$reader = 'C:\Approved\agent-notes.exe'
+if (-not (Test-Path -LiteralPath $reader -PathType Leaf)) { throw 'Hold. Check the approved reader path.' }
+$helpText = & $reader review show --help | Out-String
+if ($LASTEXITCODE -ne 0 -or $helpText -notmatch '--expect-base' -or
+    $helpText -notmatch '--expect-head' -or $helpText -notmatch 'dispatch_text_sha256') {
+    throw 'Hold. This reader cannot confirm the reviewed revisions and work item text.'
+}
+```
+
+Check the original private submission from `review request --json` against the work you meant to send, including the project, workspace, worker and instructions. Use its `request_id`, `base.sha` (the merge base) and `head.sha` (the reviewed commit). Do not substitute the current base branch tip or take these numbers from a reply. Without a trustworthy record, hold the decision.
+
+Run this next block in the same PowerShell session. Replace the example path with that original UTF-8 JSON file. This example stops on local changes so you can inspect them. Keep your files. You can still investigate an older review in a separate, clean checkout at the intended commit.
+
+```powershell
+$submission = Get-Content -LiteralPath 'C:\Private\submission.json' -Raw -Encoding UTF8 -ErrorAction Stop |
+    ConvertFrom-Json -ErrorAction Stop
+$number = $submission.request_id
+$base = $submission.base.sha
+$head = $submission.head.sha
+if ("$number" -notmatch '^[1-9][0-9]*$' -or "$base" -cnotmatch '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' -or
+    "$head" -cnotmatch '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' -or $base.Length -ne $head.Length) { throw 'Hold. Check the original request number and both full commits.' }
+$here = git rev-parse --verify HEAD
+if ($LASTEXITCODE -ne 0 -or $here -cne $head) { throw 'Hold. This checkout is on a different commit.' }
+$changes = git --no-optional-locks status --porcelain=v1 --untracked-files=normal
+if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Hold. Check local changes before relying on the review.' }
+$shown = & $reader review show $number --expect-base $base --expect-head $head --json
+if ($LASTEXITCODE -ne 0 -or -not $shown) { throw 'Hold. Check the lookup error, workspace, request number and commits.' }
+$shown
+```
+
+Read the private result. Check the project, request, both commits, worker, model and subject again. Exit zero only means the lookup worked. A green review still needs a separate decision by someone allowed to approve it. Before approving, explain which work would advance, why review is required and what would happen if it waits. Neither a lookup nor a reviewer’s message merges code.
+
+## Read the result
 
 | Observation | Meaning and next step |
 |---|---|
@@ -134,12 +171,17 @@ The JSON field `outcome` version 1 appears on request, show and individual list 
 
 ## If the sender exited or the wait timed out
 
+Keep the error and any warnings, including warnings about shortened text.
+A timeout ends the wait. The request may already be running. Do not submit
+again. An error gives you a way to investigate, never a replacement for
+the original submission or permission to approve work.
+
 If a wait timed out, look for the request number in the error detail.
 In JSON output, decode the JSON string at `error.detail` to read `request_id`.
-If you lost the number, run `agent-notes review list --json` from the
-original workspace. The default limit is 20. Increase `--limit` as needed.
+If you lost the number, use the [verified reader](#look-up-the-submitted-version)
+and run `& $reader review list --json` from the original workspace. The default limit is 20. Increase `--limit` as needed.
 Omit `--mine` because it filters by the current session. Check each plausible
-request with `review show` and both expected revisions. Several requests may
+request with `review show` and both independently known revisions. Several requests may
 share a head. If the subject or worker is unclear, hold the result.
 
 ## If the worker replied without a result or an attempt conflicts
@@ -219,11 +261,11 @@ rolling back a client rewrites old attempts.
 
 ## Share one file with another checkout
 
-Use a trusted checkout and a local baseline that represents shared history. This PowerShell example uses the agent-notes repository. Substitute your project slug, shared baseline, revision and file. Both readers must agree on the project and file.
+Use a trusted checkout and a local baseline that represents shared history. This PowerShell example uses the agent-notes repository. Use the [verified reader](#look-up-the-submitted-version) in the same PowerShell session and substitute your project slug, shared baseline, revision and file. Both readers must agree on the project and file.
 
-    $ref = agent-notes evidence create --project agent-notes --baseline refs/remotes/origin/main --rev refs/remotes/origin/main --file README.md --json
+    $ref = & $reader evidence create --project agent-notes --baseline refs/remotes/origin/main --rev refs/remotes/origin/main --file README.md --json
     if ($LASTEXITCODE -ne 0) { throw "Hold the handoff and inspect the reference." }
-    $ref | agent-notes evidence verify --project agent-notes --baseline refs/remotes/origin/main --json
+    $ref | & $reader evidence verify --project agent-notes --baseline refs/remotes/origin/main --json
     if ($LASTEXITCODE -ne 0) { throw "Keep the original record and check the shared history." }
 
 Keep the original `$ref` for the handoff. The output of verification describes a check. Sending the record or adding it to a work item is a separate action.
