@@ -336,6 +336,7 @@ def _outcome(request: dict, replies: list[dict]) -> dict:
         "artifact_digest",
         "verdict",
         "recommendation",
+        "work_item",
         "base_sha",
         "head_sha",
     )
@@ -344,7 +345,7 @@ def _outcome(request: dict, replies: list[dict]) -> dict:
         data = messaging.payload_of(row)
         return (_vm_name(row.get("from_vm")), *(data.get(k) for k in keys))
 
-    if any(signature(row) != signature(replies[0]) for row in replies[1:]):
+    if len(replies) > 8 or any(signature(row) != signature(replies[0]) for row in replies[1:]):
         return dict(result, execution="conflict", evidence="mismatch")
     data = messaging.payload_of(replies[0])
     if (
@@ -356,8 +357,6 @@ def _outcome(request: dict, replies: list[dict]) -> dict:
         or _vm_name(replies[0].get("from_vm")) != _vm_name(request.get("to_vm"))
     ):
         return result
-    if len(replies) > 8:
-        return dict(result, execution="conflict", evidence="mismatch")
     if data.get("status") == "error":
         return dict(result, execution="failed", error_code=data.get("error_code"))
     if data.get("status") != "ok":
@@ -429,6 +428,7 @@ def _attempt_and_artifact(
         if (
             spec.get("job") != "review"
             or payload.get("job", "review") != "review"
+            or type(payload.get("request_id", request["id"])) is not int
             or payload.get("request_id", request["id"]) != request["id"]
             or payload.get("status", "ok") != "ok"
             or not _vm_name(request.get("to_vm"))
@@ -461,6 +461,16 @@ def _attempt_and_artifact(
         if attempt and (
             not project
             or attempt["project_id"] != project.id
+            or attempt["status"]
+            not in ("result_validated", "transition_pending", "transition_applied")
+            or payload.get("error_code") is not None
+            or payload.get("work_item", spec.get("work_item")) != spec.get("work_item")
+            or any(
+                not outcome[k]
+                or attempt[k] != outcome[k]
+                or payload.get(k, attempt[k]) != attempt[k]
+                for k in ("base_sha", "head_sha")
+            )
             or str(attempt["work_item_entity_id"]) != str(subject)
             or attempt["work_item_identifier"]
             != (spec.get("work_item") or f"agent-message-{request['id']}")
@@ -496,51 +506,44 @@ def _attempt_and_artifact(
         artifact = json.loads(artifact_text)
     except ValueError:
         artifact = None
-    if historical:
-        if (
-            not isinstance(artifact, dict)
-            or not isinstance(artifact.get("result"), dict)
-            or kernel.content_hash(artifact_text) != attempt["artifact_digest"]
-            or payload.get("artifact_digest", attempt["artifact_digest"])
-            != attempt["artifact_digest"]
-            or any(
-                attempt[k] != outcome[k] or payload.get(k, attempt[k]) != attempt[k]
-                for k in ("base_sha", "head_sha")
-            )
-        ):
-            outcome.update(execution="conflict", evidence="mismatch")
-            return None, None
-        return attempt_out, artifact
+    if not isinstance(artifact, dict) or not isinstance(artifact.get("result"), dict):
+        outcome.update(execution="conflict", evidence="mismatch")
+        return None, None
+
+    def agrees(record: dict, key: str, expected: object) -> bool:
+        # Historical records may omit a binding, never contradict one.
+        if historical and key not in record:
+            return True
+        return record.get(key) == expected
+
+    verdict = artifact["result"].get("verdict")
+    git = artifact.get("git", {})
     if (
-        not isinstance(artifact, dict)
-        or not isinstance(artifact.get("git"), dict)
-        or not isinstance(artifact.get("result"), dict)
-        or attempt["status"] not in ("result_validated", "transition_pending", "transition_applied")
+        verdict not in ("accept", "request_changes")
+        or not isinstance(git, dict)
         or kernel.content_hash(artifact_text) != attempt["artifact_digest"]
-        or attempt["artifact_digest"] != payload.get("artifact_digest")
-        or artifact.get("prompt_digest") != attempt["prompt_digest"]
-        or artifact.get("identity_assurance") != attempt["identity_assurance"]
-        or artifact.get("evidence_ref") != attempt.get("evidence_ref")
-        or _recommendation(attempt, payload["verdict"]) != payload["recommendation"]
-        or any(
-            attempt[k] != outcome[k] or artifact["git"].get(k) != outcome[k]
-            for k in ("base_sha", "head_sha")
+        or not agrees(payload, "artifact_digest", attempt["artifact_digest"])
+        or not agrees(payload, "verdict", verdict)
+        or not agrees(payload, "recommendation", _recommendation(attempt, verdict))
+        or not all(agrees(git, k, attempt[k]) for k in ("base_sha", "head_sha"))
+        or not all(
+            agrees(artifact, k, attempt.get(k))
+            for k in ("prompt_digest", "identity_assurance", "evidence_ref")
         )
-        or artifact["result"].get("verdict") != payload["verdict"]
     ):
         outcome.update(execution="conflict", evidence="mismatch")
-        return attempt_out, None
-    outcome.update(
-        evidence="matched",
-        verdict=artifact["result"]["verdict"],
-        recommendation=_recommendation(attempt, artifact["result"]["verdict"]),
-    )
+        return None, None
+    if not historical:
+        outcome.update(
+            evidence="matched", verdict=verdict, recommendation=_recommendation(attempt, verdict)
+        )
     return attempt_out, artifact
 
 
-def _print_artifact(artifact: dict) -> None:
+def _print_artifact(artifact: dict, *, verified: bool = True) -> None:
     result = artifact.get("result") or {}
-    print(f"Verdict: {result.get('verdict')}")
+    if verified:
+        print(f"Verdict: {result.get('verdict')}")
     print(f"Summary: {result.get('summary')}")
     for label, key in (("Blocking findings", "blocking_findings"), ("Risks", "non_blocking_risks")):
         items = result.get(key) or []
@@ -638,7 +641,7 @@ def cmd_review_show(args: argparse.Namespace) -> int:
         print()
         if outcome["evidence"] != "matched":
             print("Historical findings only. The stored review is unverified.")
-        _print_artifact(artifact)
+        _print_artifact(artifact, verified=outcome["evidence"] == "matched")
     return EXIT_SUCCESS
 
 

@@ -740,6 +740,54 @@ def test_historical_findings_remain_readable_without_verdict(
     assert shown["outcome"]["verdict"] is shown["outcome"]["recommendation"] is None
     assert shown["artifact"]["result"]["verdict"] == "accept"
     assert shown["attempt"]["head_sha"] == repos.head
+    if legacy == "minimal":
+        import argparse
+
+        from agent_notes.cli.review import register_review_parsers
+        from agent_notes.core.work_item import _review_journal
+
+        parser = argparse.ArgumentParser()
+        register_review_parsers(parser.add_subparsers(dest="command"))
+        args = parser.parse_args(["review", "show", str(req["id"])])
+        assert args.func(args) == 0
+        historical_text = capsys.readouterr().out
+        assert (
+            "Historical findings only" in historical_text
+            and "No verified verdict." in historical_text
+        )
+        assert "Verdict: accept" not in historical_text
+        get_attempt = _review_journal.get_attempt
+        for mismatch in [
+            {"status": "failed"},
+            {"project_id": -1},
+            {"work_item_entity_id": "brief:other"},
+            {"head_sha": repos.base, "artifact_digest": None},
+        ]:
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    _review_journal,
+                    "get_attempt",
+                    lambda *a, override=mismatch: dict(get_attempt(*a), **override),
+                )
+                held = _review_cli(capsys, "show", str(req["id"]))
+                assert held["attempt"] is held["artifact"] is None
+                assert held["outcome"]["evidence"] == "mismatch"
+    original = reply["payload"].copy()
+    for changes in (
+        {"error_code": "incomplete"},
+        {"head_sha": repos.base},
+        {"verdict": "request_changes"},
+        {"recommendation": "would_adversarial_pass"},
+        {"work_item": "different"},
+    ):
+        reply["payload"] = dict(original, **changes)
+        refused = _review_cli(capsys, "show", str(req["id"]))
+        assert refused["outcome"]["evidence"] == "mismatch" and refused["artifact"] is None
+    reply["payload"] = original
+    monkeypatch.setattr(m, "replies_to", lambda _id: [reply] * 9)
+    flood = _review_cli(capsys, "show", str(req["id"]))
+    assert flood["outcome"]["execution"] == "conflict" and flood["artifact"] is None
+    monkeypatch.setattr(m, "replies_to", lambda _id: [reply])
     reply["payload"]["artifact_digest"] = "0" * 64
     refused = _review_cli(capsys, "show", str(req["id"]))
     assert refused["outcome"]["evidence"] == "mismatch"
@@ -754,6 +802,13 @@ def test_request_item_through_dispatch_and_show(
     act_as("agent:codex", GPT)
     wi = _in_review(ws, project, "RJ-89")
     repos.push()
+    # A base tip that advanced independently from this feature.
+    _git(repos.requester, "checkout", "-qb", "other-base", repos.base)
+    (repos.requester / "unrelated").write_text("new on main")
+    _git(repos.requester, "add", "unrelated")
+    _git(repos.requester, "commit", "-qm", "unrelated change")
+    tip = _git(repos.requester, "rev-parse", "HEAD")
+    _git(repos.requester, "checkout", "--detach", repos.head)
     monkeypatch.chdir(repos.requester)
     monkeypatch.setenv("AGENT_NOTES_VM", "requestbox")
     monkeypatch.setenv(m.SESSION_ENV, f"requestbox/codex/{uuid.uuid4().hex}")
@@ -767,7 +822,7 @@ def test_request_item_through_dispatch_and_show(
         "--work-item",
         wi["identifier"],
         "--base",
-        repos.base,
+        tip,
         "--head",
         "HEAD",
         "--reviewer",
@@ -777,12 +832,22 @@ def test_request_item_through_dispatch_and_show(
     )
     request = m.get_message(receipt["request_id"])
     assert request["payload"]["work_item_entity_id"] == wi["entity_id"]
+    assert receipt["base"]["sha"] == repos.base != tip
     _run(vm, FakeRunner(model=CLAUDE))
     shown = _review_cli(
         capsys, "show", str(receipt["request_id"]), "--expect-base", receipt["base"]["sha"]
     )
     assert shown["outcome"]["evidence"] == "matched", shown["reply"]["body"]
     assert shown["outcome"]["verdict"] == "accept"
+    assert shown["outcome"]["recommendation"] == "store_only"
+    assert "Review is advisory" in shown["reply"]["body"]
+    assert shown["attempt"]["status"] == "result_validated"
+    from agent_notes.core.work_item_model import WorkItemModel
+
+    assert (
+        WorkItemModel.get_work_item(_project_id(ws, project), wi["identifier"])["status"]
+        == "in_review"
+    )
 
 
 def test_dispatch_failure_has_no_verified_verdict(ws, vm, project, repos, capsys):
