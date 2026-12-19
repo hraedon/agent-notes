@@ -273,6 +273,17 @@ def test_show_and_list_track_status(capsys, checkout, vm):
     assert item["status"] == "replied" and item["head"] == checkout["head"]
     assert item["to_vm"] == "rev-box" and item["project"] == checkout["slug"]
     assert item["outcome"]["verdict"] is None
+    # The actual producer's receipt and reply must also work as a related-list anchor.
+    cmd = ("review", "list", "--related-to", str(rid))
+    assert _cli(capsys, *cmd, "--json") == (0, listed)
+    assert "Review: ACCEPT" not in json.dumps(listed)
+    parser = argparse.ArgumentParser()
+    review_cli.register_review_parsers(parser.add_subparsers(dest="command"))
+    args = parser.parse_args(cmd)
+    assert args.func(args) == 0
+    summary = capsys.readouterr().out
+    assert f"#{rid}  [original]" in summary
+    assert "accept" not in summary.lower()
     for key, expected in [("head", 0), ("base", 4)]:
         assert (
             _cli(capsys, "review", "show", str(rid), "--expect-head", checkout[key], "--json")[0]
@@ -315,7 +326,17 @@ def queue_review(checkout, vm):
 def test_related_filters_before_limit_across_sessions(capsys, checkout, vm, queue_review):
     original = queue_review()
     peer = queue_review(sender="two", title="A separate task")
-    reply = m.reply(peer, from_vm=vm, body="private verdict")
+    reply = m.reply(
+        peer,
+        from_vm=vm,
+        body="private verdict",
+        payload={
+            "job": "review",
+            "status": "ok",
+            "verdict": "request_changes",
+            "findings": ["private finding"],
+        },
+    )
     other = queue_review(base="f" * 40, reviewer="other", expires=timedelta(seconds=-1))
     # None of these may displace a match. The foreign row even claims our workspace.
     foreign = coredb.get_or_create_workspace(vm, vm).id
@@ -371,7 +392,7 @@ def test_related_boundaries_and_different_bases(capsys, queue_review):
     assert len(_cli(capsys, *cmd, "--json")[1]["requests"]) == 20
 
 
-def test_related_checks_original_and_json_types(capsys, vm, queue_review):
+def test_related_checks_original_and_json_types(capsys, checkout, vm, queue_review):
     cmd = ("review", "list", "--json", "--related-to")
     foreign = coredb.get_or_create_workspace(vm, vm).id
     for number in (
@@ -397,6 +418,22 @@ def test_related_checks_original_and_json_types(capsys, vm, queue_review):
         code, out = _cli(capsys, *cmd, str(number), "--limit", "1")
         assert code == 4 and out["error"]["code"] == "VALIDATION_FAILED"
         assert "requests" not in out
+    legacy = m.send_message(
+        workspace_id=checkout["ws"],
+        kind="request",
+        from_vm=vm,
+        to_vm=vm,
+        body="private",
+        payload={
+            "job": "review",
+            "project": checkout["slug"],
+            "base": checkout["base"],
+            "head": checkout["head"],
+        },
+    )["id"]
+    code, out = _cli(capsys, *cmd, str(legacy))
+    assert code == 4 and out["error"]["code"] == "VALIDATION_FAILED"
+    assert "requests" not in out
     original = queue_review(project="123", head="1" * 64, base="2" * 64)
     queue_review(project=123, head="1" * 64)
     queue_review(project="123", head=int("1" * 64))

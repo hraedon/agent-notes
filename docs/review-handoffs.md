@@ -59,8 +59,30 @@ can have different instructions.
 With `--json`, check the exit code, the length of `requests` against the limit
 and the original `request_id` against the receipt. Increase `--limit` for a
 full page or ask for saved numbers. Older readers can use a wider workspace
-list without `--mine`. A search can miss removed requests or work on another
-commit or in another workspace.
+list in private JSON without `--mine`. Compare the project and full head.
+The ordinary text display shortens commit IDs. A search can miss removed
+requests or work on another commit or in another workspace. Older originals
+missing reviewer or workspace details cannot anchor this filtered search.
+
+For example, after the private check above, this optional PowerShell block
+shows only numbers and starting commits. It passes the limit explicitly.
+Keep the verified original even if this check fails.
+
+```powershell
+$limit = 20
+$rawList = & $reader review list --related-to $number --limit $limit --json
+if ($LASTEXITCODE -ne 0) { throw 'Hold. Check the reader, stored request and workspace.' }
+$matchesPage = ($rawList | Out-String | ConvertFrom-Json -ErrorAction Stop).requests
+if ($matchesPage -isnot [array] -or $matchesPage.Count -ge $limit) {
+    throw 'Hold. Check the list format or increase the limit. Older requests may be missing.'
+}
+$original = @($matchesPage | Where-Object { $_.request_id -eq $number })
+if ($original.Count -ne 1 -or $original[0].base -cne $base -or $original[0].head -cne $head -or
+    $original[0].project -cne $submission.request.payload.project) {
+    throw 'Hold. The list did not confirm the original. Check the receipt and workspace.'
+}
+$matchesPage | Select-Object request_id, base
+```
 
 Check each lead separately with `review show`, its own revisions, instructions
 and findings. Resolve conflicting evidence before proceeding. A list cannot
