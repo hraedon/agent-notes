@@ -45,6 +45,57 @@ $shown
 
 Read the private result. Check the project, request, both commits, worker, model and subject again. Exit zero only means the lookup worked. A green review still needs a separate decision by someone allowed to approve it. Before approving, explain which work would advance, why review is required and what would happen if it waits. Neither a lookup nor a reviewer’s message merges code.
 
+## Did someone else review this commit?
+
+Keep every known request number. After verifying the original above, use
+`& $reader review list --related-to $number` if the verified reader lists that
+option in `review list --help`. Keep the output private. It searches across
+sessions in this workspace for the same project and full reviewed commit,
+then shows the newest 20 matches by default. The original counts toward
+the limit. A different base changes the comparison. Even identical commits
+can have different instructions.
+
+**Hold if the lookup fails, the page is full or the original is missing.**
+With `--json`, check the exit code, the length of `requests` against the limit
+and the original `request_id` against the receipt. Increase `--limit` for a
+full page or ask for saved numbers. Older readers can use a wider workspace
+list in private JSON without `--mine`. Compare the project and full head.
+The ordinary text display shortens commit IDs. A search can miss removed
+requests or work on another commit or in another workspace. Older originals
+missing reviewer or workspace details cannot anchor this filtered search.
+
+For example, after the private check above, this optional PowerShell block
+shows only numbers and starting commits. It passes the limit explicitly.
+Keep the verified original even if this check fails. Keep an unknown base
+as a lead by number. Confirm the starting commit from a separate receipt
+before trusting a comparison.
+
+```powershell
+$limit = 20
+$rawList = & $reader review list --related-to $number --limit $limit --json
+if ($LASTEXITCODE -ne 0) { throw 'Hold. Check the reader, stored request and workspace.' }
+$matchesPage = ($rawList | Out-String | ConvertFrom-Json -ErrorAction Stop).requests
+if ($matchesPage -isnot [array] -or $matchesPage.Count -ge $limit) {
+    throw 'Hold. Check the list format or increase the limit. Older requests may be missing.'
+}
+$original = @($matchesPage | Where-Object { $_.request_id -eq $number })
+if ($original.Count -ne 1 -or $original[0].base -cne $base -or $original[0].head -cne $head -or
+    $original[0].project -cne $submission.request.payload.project) {
+    throw 'Hold. The list did not confirm the original. Check the receipt and workspace.'
+}
+$matchesPage | ForEach-Object {
+    $start = $_.base
+    if ($start -isnot [string] -or $start.Length -ne $head.Length -or $start -cnotmatch '\A[0-9a-f]+\z') {
+        $start = '[unknown base]'
+    }
+    [pscustomobject]@{ request_id = $_.request_id; base = $start }
+}
+```
+
+Check each lead separately with `review show`, its own revisions, instructions
+and findings. Resolve conflicting evidence before proceeding. A list cannot
+establish agreement. A recommendation is advice only.
+
 ## Read the result
 
 | Observation | Meaning and next step |

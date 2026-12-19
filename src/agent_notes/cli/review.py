@@ -18,7 +18,7 @@ import subprocess
 import sys
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, TypeGuard
 
 from agent_notes.cli.common import (
     EXIT_CONFLICT,
@@ -834,8 +834,51 @@ def cmd_review_show(args: argparse.Namespace) -> int:
     return EXIT_SUCCESS
 
 
+def _full_commit(value: object) -> TypeGuard[str]:
+    return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value))
+
+
+def _related_base(rows: list[dict], workspace_id: int, number: int) -> str:
+    """Check the original's identity even when newer requests fill the page."""
+    if not rows:
+        raise LookupError(
+            f"No usable review request #{number} in this workspace. Check the original "
+            "receipt and workspace. A request may have been removed. Do not resend."
+        )
+    row = rows[0]
+    # The join requires the original's exact project and head on every row.
+    target = messaging.payload_of(row)
+    project, head, base = target.get("project"), target.get("head"), row["original_base"]
+    if (
+        type(row["original_workspace"]) is not int
+        or row["original_workspace"] != workspace_id
+        or row["original_reviewer"] not in REVIEWERS
+        or not isinstance(project, str)
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", project)
+        or not _full_commit(base)
+        or not _full_commit(head)
+        or len(base) != len(head)
+    ):
+        raise messaging.MessagingError(
+            f"Cannot use review #{number}. Check its workspace, reviewer, project and "
+            "both full commit IDs against the original receipt."
+        )
+    return base
+
+
 @_guarded
 def cmd_review_list(args: argparse.Namespace) -> int:
+    number = None
+    limit = args.limit[-1] if args.limit else 20
+    if args.related_to:
+        if args.mine or len(args.related_to) != 1:
+            raise messaging.MessagingError("Use --related-to once and omit --mine.")
+        raw = args.related_to[0]
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", raw) or int(raw) >= 2**63:
+            raise messaging.MessagingError("--related-to needs a positive request number.")
+        if not 0 < limit < 2**63 or (args.limit and len(args.limit) != 1):
+            raise messaging.MessagingError("Use one positive --limit with --related-to.")
+        number = int(raw)
     caller = resolve_caller(args, register=False)
     if args.mine and caller.key is None:
         return emit_error(
@@ -848,9 +891,11 @@ def cmd_review_list(args: argparse.Namespace) -> int:
         caller.workspace_id,
         job="review",
         from_session=caller.key if args.mine else None,
-        limit=args.limit,
+        related_to=number,
+        limit=limit,
         with_expiry=True,
     )
+    base = _related_base(rows, caller.workspace_id, number) if number is not None else None
     metadata = messaging.review_metadata(
         caller.workspace_id, [r["id"] for r in rows if r["reply_id"]]
     )
@@ -880,10 +925,33 @@ def cmd_review_list(args: argparse.Namespace) -> int:
     if not items:
         print("No review requests.")
         return EXIT_SUCCESS
-    for item, row in zip(items, rows, strict=True):
+    if number is not None:
         print(
-            f"#{item['request_id']}  {item['status']:<8} {item['project']}  "
-            f"{str(item['head'])[:12]} -> {item['to_vm']}  {item['title'] or ''}"
+            f"Same project and reviewed commit as #{number}. Check each task, base and "
+            "findings with review show. This list cannot prove agreement. "
+            "Recommendations are advice only."
+        )
+        if len(items) == limit:
+            print("Full page. Hold and increase --limit or check saved request numbers.")
+        if not any(item["request_id"] == number for item in items):
+            print(f"Original #{number} missing from this page. Hold and check the receipt.")
+    for item, row in zip(items, rows, strict=True):
+        label = ""
+        worker, title = item["to_vm"], item["title"] or ""
+        if base is not None:
+            # A peer title or VM label must not be able to draw another result line.
+            worker, title = ascii(worker), ascii(title)
+            if item["request_id"] == number:
+                label = "[original] "
+            elif item["base"] == base:
+                label = "[same base] "
+            elif _full_commit(item["base"]) and len(item["base"]) == len(base):
+                label = "[different base] "
+            else:
+                label = "[unknown base] "
+        print(
+            f"#{item['request_id']}  {label}{item['status']:<8} {item['project']}  "
+            f"{str(item['head'])[:12]} -> {worker}  {title}"
         )
         if item["reply_id"] or item["status"] == "expired":
             print(_describe(item["outcome"], claimed=row["claimed_by"] is not None))
@@ -960,9 +1028,25 @@ def register_review_parsers(sub: argparse._SubParsersAction) -> None:
     show.add_argument("--json", action="store_true")
     show.set_defaults(func=cmd_review_show)
 
-    lst = review_sub.add_parser("list", help="Recent review requests in this workspace")
+    lst = review_sub.add_parser(
+        "list",
+        help="Recent review requests in this workspace",
+        epilog=(
+            "Related requests may have different bases or tasks. Check each with review show. "
+            "In JSON, hold if the requests array fills the limit or omits the original ID. "
+            "A list cannot prove agreement or authorize approval."
+        ),
+    )
     lst.add_argument("--mine", action="store_true", help="Only this session's requests")
-    lst.add_argument("--limit", type=int, default=20)
+    lst.add_argument(
+        "--related-to",
+        action="append",
+        metavar="REQUEST_ID",
+        help="Same project and full reviewed commit across sessions. Omit --mine.",
+    )
+    lst.add_argument(
+        "--limit", type=int, action="append", help="Newest matches to show (default 20)"
+    )
     lst.add_argument("--json", action="store_true")
     add_as_argument(lst)
     lst.set_defaults(func=cmd_review_list)

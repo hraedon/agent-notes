@@ -1187,10 +1187,11 @@ def list_requests(
     *,
     job: str | None = None,
     from_session: str | None = None,
+    related_to: int | None = None,
     limit: int = 20,
     with_expiry: bool = False,
 ) -> list[dict]:
-    """Recent ``request`` rows, newest first, each with ``reply_id`` (or None)."""
+    """Newest requests and their first reply IDs, optionally for one review target."""
     conditions = ["m.kind = 'request'", "m.workspace_id = %s"]
     params: list[Any] = [workspace_id]
     if job is not None:
@@ -1202,6 +1203,22 @@ def list_requests(
     columns = ", ".join(f"m.{c.strip()}" for c in _MESSAGE_COLUMNS.split(","))
     if with_expiry:
         columns += ", m.expires_at <= now() AS delivery_expired"
+    source = "agent_messages m"
+    if related_to is not None:
+        # Read the original and its matches in one snapshot, even if the original
+        # falls outside the page. Compare JSON values so numbers cannot match strings.
+        source += """
+            JOIN agent_messages original ON original.workspace_id = m.workspace_id
+              AND original.kind = m.kind
+              AND original.payload->'job' = m.payload->'job'
+              AND original.payload->'project' = m.payload->'project'
+              AND original.payload->'head' = m.payload->'head'
+        """
+        conditions.append("original.id = %s")
+        params.append(related_to)
+        columns += """, original.payload->'workspace_id' AS original_workspace,
+                       original.payload->'reviewer' AS original_reviewer,
+                       original.payload->'base' AS original_base"""
     with _conn() as conn:
         rows = conn.execute(
             f"""
@@ -1209,7 +1226,7 @@ def list_requests(
                    (SELECT min(r.id) FROM agent_messages r
                     WHERE r.reply_to = m.id AND r.kind = 'reply' AND r.workspace_id=m.workspace_id)
                    AS reply_id
-            FROM agent_messages m
+            FROM {source}
             WHERE {" AND ".join(conditions)}
             ORDER BY m.id DESC
             LIMIT %s
