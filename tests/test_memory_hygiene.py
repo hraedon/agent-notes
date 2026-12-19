@@ -81,17 +81,35 @@ _EMBEDDINGS = {
 }
 
 
+# Reserve the first 20 axes for the deliberate similarities above. Assign
+# unseen bodies per test so distinct texts cannot become random duplicates.
+_other_axes: dict[str, int] = {}
+
+
 def _fake_embed(text: str, task: str = "document") -> _Vec:
     for prefix, vec in _EMBEDDINGS.items():
         if text.startswith(prefix):
             return vec
-    # Unknown bodies get a unique axis so they never collide.
-    return _vec(*([0.0] * (20 + abs(hash(text)) % 700)), 1.0)
+    axis = _other_axes.setdefault(text, 20 + len(_other_axes))
+    assert axis < 768, "ran out of distinct test embeddings"
+    return _vec(*([0.0] * axis), 1.0)
 
 
 @pytest.fixture(autouse=True)
 def _vm_env(monkeypatch):
+    _other_axes.clear()
     monkeypatch.setenv("AGENT_NOTES_VM", VM)
+
+
+def test_unknown_embedding_bodies_keep_distinct_axes():
+    # These two collided in the hash-based fixture with PYTHONHASHSEED=207.
+    first = "zz-related-0 a fresh body"
+    second = "zz-related-1 a fresh body"
+    a = _fake_embed(first).tolist()
+    b = _fake_embed(second).tolist()
+    assert a == _fake_embed(first, task="query").tolist()
+    assert sum(a) == sum(b) == 1.0
+    assert not any(x and y for x, y in zip(a, b, strict=True))
 
 
 _counter = iter(range(10_000))

@@ -32,6 +32,10 @@ process.env.NODE_OPTIONS = `--require "${path.join(here, "opencode_fake_cli.cjs"
 process.env.FAKE_AN_CONFIG = configPath;
 // A session variable inherited from the server must not leak into the child.
 process.env.AGENT_NOTES_SESSION = "other-vm/claude/leaked";
+// On busy Windows hosts the mock Node process can take over two seconds
+// to start. Give it the orientation budget so we can exercise delivery.
+// The hung-CLI scenario still overrides this with its own short deadline.
+process.env.AGENT_NOTES_MSG_TIMEOUT_MS = "15000";
 Object.assign(process.env, scenario.env ?? {});
 
 const hooks = { prompt: [], context: [], compaction: [] };
