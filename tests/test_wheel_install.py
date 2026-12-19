@@ -151,6 +151,12 @@ def test_wheel_ships_every_schema_sql_file(tmp_path: Path) -> None:
     )
 
 
+def test_wheel_contains_the_matching_review_guide(tmp_path: Path) -> None:
+    guide = "docs/review-handoffs.md"
+    with zipfile.ZipFile(_build_wheel(tmp_path)) as zf:
+        assert zf.read("agent_notes/" + guide) == (REPO_ROOT / guide).read_bytes()
+
+
 def test_wheel_ships_the_opencode_plugin_package(tmp_path: Path) -> None:
     """The V2 plugin must travel in the wheel so install-harness works on an
     artifact-only host (the source checkout is not reachable there)."""

@@ -94,3 +94,22 @@ def test_isolated_mode_ignores_an_inherited_pythonioencoding() -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert codecs.lookup(proc.stdout.strip()).name == "utf-8"
+
+
+def test_review_brief_from_a_real_pipe() -> None:
+    """POSIX stdin can leave CR in the text even with a UTF-8 codec."""
+    program = (
+        "from agent_notes.cli.review import _review_brief\n"
+        "import sys\n"
+        "sys.stdout.buffer.write(_review_brief('-').encode('utf-8'))"
+    )
+    with_cr = "P + B ≥ 88\r\nOil − burn × 3\r"
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c", program],
+        env=_non_utf8_env(),
+        input=with_cr.encode(),
+        capture_output=True,
+        check=True,
+        timeout=60,
+    )
+    assert proc.stdout == "P + B ≥ 88\nOil − burn × 3\n".encode()

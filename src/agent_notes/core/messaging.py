@@ -636,10 +636,14 @@ def send_message(
     return msg
 
 
-def get_message(message_id: int) -> dict | None:
+def get_message(message_id: int, *, with_expiry: bool = False) -> dict | None:
+    """Optionally report eligibility against the same clock used to claim requests."""
+    columns = _MESSAGE_COLUMNS
+    if with_expiry:
+        columns += ", expires_at <= now() AS delivery_expired"
     with _conn() as conn:
         row = conn.execute(
-            f"SELECT {_MESSAGE_COLUMNS} FROM agent_messages WHERE id = %s",  # noqa: S608
+            f"SELECT {columns} FROM agent_messages WHERE id = %s",  # noqa: S608
             (message_id,),
         ).fetchone()
     return dict(row) if row else None
@@ -1134,12 +1138,57 @@ def replies_to(message_id: int) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+# One allowlist drives both the list projection and the full reply comparison.
+REVIEW_REPLY_FIELDS = (
+    "job",
+    "request_id",
+    "status",
+    "error_code",
+    "attempt_id",
+    "artifact_digest",
+    "verdict",
+    "recommendation",
+    "work_item",
+    "base_sha",
+    "head_sha",
+    "model",
+    "reported_model",
+)
+
+
+def review_metadata(workspace_id: int, ids: list[int]) -> dict[int, list[dict]]:
+    """Bounded reply metadata in one batch. A ninth delivery signals overflow."""
+    if not ids:
+        return {}
+    with _conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT chosen.id, r.from_vm, r.payload
+            FROM unnest(%s::bigint[]) AS chosen(id)
+            CROSS JOIN LATERAL (
+              SELECT from_vm, (
+                SELECT jsonb_object_agg(k, payload->k)
+                FROM unnest(%s::text[]) AS allowed(k)
+              ) AS payload FROM agent_messages
+              WHERE workspace_id=%s AND reply_to=chosen.id AND kind='reply'
+              ORDER BY id LIMIT 9
+            ) r
+        """,
+            (ids, list(REVIEW_REPLY_FIELDS), workspace_id),
+        ).fetchall()
+    grouped: dict[int, list[dict]] = {}
+    for row in rows:
+        grouped.setdefault(row["id"], []).append(dict(row))
+    return grouped
+
+
 def list_requests(
     workspace_id: int,
     *,
     job: str | None = None,
     from_session: str | None = None,
     limit: int = 20,
+    with_expiry: bool = False,
 ) -> list[dict]:
     """Recent ``request`` rows, newest first, each with ``reply_id`` (or None)."""
     conditions = ["m.kind = 'request'", "m.workspace_id = %s"]
@@ -1151,12 +1200,15 @@ def list_requests(
         conditions.append("m.from_session = %s")
         params.append(from_session)
     columns = ", ".join(f"m.{c.strip()}" for c in _MESSAGE_COLUMNS.split(","))
+    if with_expiry:
+        columns += ", m.expires_at <= now() AS delivery_expired"
     with _conn() as conn:
         rows = conn.execute(
             f"""
             SELECT {columns},
                    (SELECT min(r.id) FROM agent_messages r
-                    WHERE r.reply_to = m.id AND r.kind = 'reply') AS reply_id
+                    WHERE r.reply_to = m.id AND r.kind = 'reply' AND r.workspace_id=m.workspace_id)
+                   AS reply_id
             FROM agent_messages m
             WHERE {" AND ".join(conditions)}
             ORDER BY m.id DESC

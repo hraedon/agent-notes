@@ -7,6 +7,7 @@ real git, fake reviewer.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import uuid
@@ -220,6 +221,20 @@ def test_review_job_replies_with_the_verdict(ws, vm, project, repos):
     assert attempt["status"] == "result_validated"
     assert attempt["work_item_entity_id"] == f"brief:agent-message-{req['id']}"
     assert attempt["repository_identity"] == f"default/{project}"
+    from agent_notes.cli.review import _attempt_and_artifact, _outcome
+
+    outcome = _outcome(req, [reply])
+    assert outcome["verdict"] is None
+    _attempt_and_artifact(req, reply, outcome)
+    assert outcome["evidence"] == "matched" and outcome["verdict"] == "accept"
+    assert outcome["recommendation"] == "store_only"
+    for field, value in (("artifact_digest", "0" * 64), ("verdict", "request_changes")):
+        altered = dict(reply, payload=dict(payload, **{field: value}))
+        outcome = _outcome(req, [altered])
+        _attempt_and_artifact(req, altered, outcome)
+        assert outcome["evidence"] == "mismatch" and outcome["verdict"] is None
+    stale = dict(reply, payload=dict(payload, head_sha="1" * 40))
+    assert _outcome(req, [stale])["execution"] == "conflict"
     assert m.get_message(req["id"])["claimed_by"] == f"{vm}/dispatcher"
 
 
@@ -230,6 +245,11 @@ def test_request_changes_reply_lists_bounded_findings(ws, vm, project, repos):
     _run(vm, FakeRunner(_document("request_changes", findings)))
     reply = _reply(req["id"])
     assert reply["payload"]["verdict"] == "request_changes"
+    from agent_notes.cli.review import _attempt_and_artifact, _outcome
+
+    outcome = _outcome(req, [reply])
+    _attempt_and_artifact(req, reply, outcome)
+    assert outcome["evidence"] == "matched" and outcome["verdict"] == "request_changes"
     assert reply["payload"]["blocking_findings"] == 5
     assert "Blocking findings (5):" in reply["body"]
     assert "more in the full artifact" in reply["body"]
@@ -335,6 +355,20 @@ def test_model_and_credentials_come_from_the_environment(monkeypatch):
     assert runner.requested_model == "claude-haiku-5-5"
     assert runner.executable == "/opt/claude"
     assert runner.credentials == {"CLAUDE_CODE_OAUTH_TOKEN": "not-a-real-token"}
+
+
+def _review_cli(capsys, *argv):
+    import argparse
+
+    from agent_notes.cli.review import register_review_parsers
+
+    parser = argparse.ArgumentParser()
+    register_review_parsers(parser.add_subparsers(dest="command"))
+    args = parser.parse_args(["review", *argv, "--json"])
+    rc = args.func(args)
+    output = capsys.readouterr().out
+    assert rc == 0, output
+    return json.loads(output)
 
 
 def test_review_show_returns_the_stored_artifact(ws, vm, project, repos, capsys):
@@ -444,7 +478,122 @@ def _reviewed(ws, vm, project, repos, identifier: str) -> tuple[dict, str]:
     return wi, payload["attempt_id"]
 
 
-def test_work_item_review_binds_the_item_and_applies_with_attempt(ws, vm, project, repos, act_as):
+def test_show_rejects_an_earlier_run_for_the_same_item_and_commits(
+    ws, vm, project, repos, act_as, capsys
+):
+    act_as("agent:codex", GPT)
+    wi = _in_review(ws, project, "RJ-77")
+    repos.push()
+    # Payloads cannot choose what the dispatcher binds into the stored artifact.
+    first = _work_item_request(ws, vm, project, repos, wi, source_message_id=42)
+    _run(vm, FakeRunner(model=CLAUDE))
+    original = _reply(first["id"])
+    assert original["payload"]["status"] == "ok"
+    checked = _review_cli(capsys, "show", str(first["id"]))
+    assert checked["outcome"]["evidence"] == "matched"
+    assert checked["artifact"]["source_message_id"] == first["id"]
+
+    second = _work_item_request(ws, vm, project, repos, wi)
+    m.reply(
+        second["id"],
+        from_vm=vm,
+        from_project=project,
+        body="Replay the first receipt on a later request",
+        payload=dict(original["payload"], request_id=second["id"]),
+    )
+    shown = _review_cli(capsys, "show", str(second["id"]))
+    assert shown["outcome"]["evidence"] == "mismatch"
+    assert shown["outcome"]["verdict"] is shown["attempt"] is shown["artifact"] is None
+
+
+@pytest.mark.parametrize(
+    ("mode", "verdict", "expected"),
+    [
+        ("legacy", "accept", None),
+        ("attested", "accept", "would_adversarial_pass"),
+        ("attested", "request_changes", "would_request_changes"),
+    ],
+)
+def test_show_checks_the_recorded_recommendation_and_keeps_legacy_findings(
+    ws, vm, project, repos, act_as, capsys, monkeypatch, mode, verdict, expected
+):
+    from dataclasses import replace
+
+    from agent_notes.core.work_item._delegated_review import IdentityAssurance
+
+    # Simulate two dispatcher capabilities, keeping the evaluator, artifact,
+    # journal, message and reader real. Normal dispatch uses asserted identity.
+    original = rj._work_item_request
+
+    def build(*args):
+        request = original(*args)
+        if mode == "legacy":
+            return replace(request, source_message_id=None)
+        return replace(
+            request,
+            identity_assurance=IdentityAssurance.ATTESTED,
+            evidence_ref="fixture:attested-run",
+        )
+
+    monkeypatch.setattr(rj, "_work_item_request", build)
+    act_as("agent:codex", GPT)
+    wi = _in_review(ws, project, "RJ-78")
+    repos.push()
+    req = _work_item_request(ws, vm, project, repos, wi)
+    blocking = [{"title": "Check", "detail": "Revisit the change", "paths": ["code.py"]}]
+    doc = _document(verdict, blocking if verdict == "request_changes" else [])
+    _run(vm, FakeRunner(doc, model=CLAUDE))
+    result = _review_cli(capsys, "show", str(req["id"]))
+    assert result["artifact"]["result"]["verdict"] == verdict
+    outcome = result["outcome"]
+    assert outcome["recommendation"] == expected
+    if mode == "legacy":
+        assert "source_message_id" not in result["artifact"]
+        assert outcome["execution"] == "unknown" and outcome["evidence"] == "unchecked"
+        assert outcome["verdict"] is None
+    else:
+        assert outcome["evidence"] == "matched" and outcome["verdict"] == verdict
+        assert result["reply"]["payload"]["recommendation"] == expected
+
+
+@pytest.mark.parametrize(
+    ("brief", "expected"),
+    [
+        ("value must become 2", "matches the request"),
+        ("value must become 3", "Hold this review"),
+        ("", "Hold this review"),
+    ],
+)
+def test_show_compares_dispatch_requirements_without_changing_the_journal(
+    ws, vm, project, repos, act_as, capsys, brief, expected
+):
+    import argparse
+
+    from agent_notes.cli.review import register_review_parsers
+
+    act_as("agent:codex", GPT)
+    wi = _in_review(ws, project, "RJ-79")
+    repos.push()
+    req = _work_item_request(ws, vm, project, repos, wi, brief=brief, dispatch_text_sha256="0" * 64)
+    _run(vm, FakeRunner(model=CLAUDE))
+    result = _review_cli(capsys, "show", str(req["id"]))
+    assert result["outcome"]["evidence"] == "matched"
+    assert result["outcome"]["verdict"] == "accept"
+    assert result["artifact"]["dispatch_text_sha256"] != "0" * 64
+    parser = argparse.ArgumentParser()
+    register_review_parsers(parser.add_subparsers(dest="command"))
+    args = parser.parse_args(["review", "show", str(req["id"])])
+    assert args.func(args) == 0
+    output = capsys.readouterr().out
+    assert expected in output
+    assert ("Verdict: accept" in output) == (expected == "matches the request")
+    assert "value must become" not in output
+    assert _attempt_row(result["attempt"]["attempt_id"])["status"] == "result_validated"
+
+
+def test_work_item_review_binds_the_item_and_applies_with_attempt(
+    ws, vm, project, repos, act_as, capsys
+):
     from agent_notes.core.work_item_model import WorkItemModel
 
     act_as("agent:codex", GPT)
@@ -459,10 +608,27 @@ def test_work_item_review_binds_the_item_and_applies_with_attempt(ws, vm, projec
     payload = reply["payload"]
     assert payload["status"] == "ok", reply["body"]
     assert payload["work_item"] == "RJ-1"
-    assert f"work-item review pass RJ-1 --attempt {payload['attempt_id']}" in reply["body"]
+    from agent_notes.cli.review import _attempt_and_artifact, _outcome
+
+    outcome = _outcome(req, [reply])
+    _attempt_and_artifact(req, reply, outcome)
+    assert outcome["evidence"] == "matched" and outcome["verdict"] == "accept"
+    for change in ({"work_item_entity_id": "d" * 64}, {"work_item": "other"}):
+        wrong = dict(req, payload=dict(req["payload"], **change))
+        outcome = _outcome(wrong, [reply])
+        assert _attempt_and_artifact(wrong, reply, outcome) == (None, None)
+        assert outcome["execution"] == "conflict" and outcome["verdict"] is None
+    assert payload["recommendation"] == "store_only"
+    assert f"Check the stored review with agent-notes review show {req['id']}" in reply["body"]
+    assert "a separate decision by an eligible reviewer" in reply["body"]
+    assert "work-item review" not in reply["body"] and "--attempt" not in reply["body"]
     assert runner.prompt.startswith("Perform an adversarial code review for this work item.")
     assert "Work item: RJ-1" in runner.prompt
     assert "value must become 2" in runner.prompt
+    # The queued brief is "captured at request time". The worker reviewed the live body.
+    checked = _review_cli(capsys, "show", str(req["id"]))
+    rendered = b'{"brief":"value must become 2","title":"RJ-1: Bump the value"}'
+    assert checked["artifact"]["dispatch_text_sha256"] == hashlib.sha256(rendered).hexdigest()
     attempt = _attempt_row(payload["attempt_id"])
     assert attempt["work_item_entity_id"] == wi["entity_id"]
     assert attempt["work_item_identifier"] == "RJ-1"
@@ -475,6 +641,21 @@ def test_work_item_review_binds_the_item_and_applies_with_attempt(ws, vm, projec
     )
     assert WorkItemModel.get_work_item(pid, "RJ-1")["status"] == "in_human_review"
     assert _attempt_row(payload["attempt_id"])["status"] == "transition_applied"
+
+    # A later lookup must not imply the previously applied transition never happened.
+    import argparse
+
+    from agent_notes.cli.review import register_review_parsers
+
+    parser = argparse.ArgumentParser()
+    register_review_parsers(parser.add_subparsers(dest="command"))
+    args = parser.parse_args(["review", "show", str(req["id"])])
+    capsys.readouterr()
+    assert args.func(args) == 0
+    text = capsys.readouterr().out
+    assert "transition_applied" in text and "Review evidence matched" in text
+    assert "This lookup does not change work-item state." in text
+    assert "No work item changed." not in text and "work-item review pass" not in text
 
 
 def test_work_item_review_attempt_can_accept(ws, vm, project, repos, act_as):
@@ -629,3 +810,295 @@ def test_malformed_work_item_is_refused(ws, vm, project, repos, payload):
         runner_factory=lambda model, env: FakeRunner(),
     )
     assert reply.payload["error_code"] == rj.REQUEST_INVALID
+
+
+def test_bound_recommendation():
+    from agent_notes.cli.review import _recommendation
+
+    row = dict(
+        work_item_entity_id="brief:agent-message-1",
+        identity_assurance="attested",
+        evidence_ref="attestation",
+    )
+    assert _recommendation(row, "accept") == "store_only"
+    row["work_item_entity_id"] = "1" * 64
+    assert _recommendation(row, "accept") == "would_adversarial_pass"
+    assert _recommendation(row, "request_changes") == "would_request_changes"
+    for assurance in ("asserted", "degraded"):
+        assert _recommendation(dict(row, identity_assurance=assurance), "accept") == "store_only"
+
+
+def test_show_reads_bound_attempt_and_filters_workspace(
+    ws, vm, project, repos, capsys, monkeypatch
+):
+    import argparse
+    import json
+    from types import SimpleNamespace
+
+    from agent_notes.cli import review
+
+    repos.push()
+    req, _ = _request(ws, vm, project, repos)
+    _run(vm, FakeRunner())
+    args = argparse.Namespace(
+        id=req["id"], json=True, expect_head=repos.head, expect_base=repos.base
+    )
+    monkeypatch.setattr(review, "resolve_caller", lambda *a, **kw: SimpleNamespace(workspace_id=ws))
+    assert review.cmd_review_show(args) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["outcome"]["evidence"] == "matched"
+    assert shown["artifact"]["result"]["verdict"] == shown["outcome"]["verdict"] == "accept"
+    monkeypatch.setattr(review, "resolve_caller", lambda *a, **kw: SimpleNamespace(workspace_id=-1))
+    assert review.cmd_review_show(args) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "NOT_FOUND"
+
+
+@pytest.mark.parametrize("legacy", ["reply", "work-item", "minimal"])
+def test_historical_findings_remain_readable_without_verdict(
+    ws, vm, project, repos, act_as, capsys, monkeypatch, legacy
+):
+    act_as("agent:codex", GPT)
+    repos.push()
+    if legacy == "work-item":
+        _in_review(ws, project, "RJ-88")
+        req, _ = _request(ws, vm, project, repos, work_item="RJ-88", model=CLAUDE)
+    else:
+        req, _ = _request(ws, vm, project, repos, model=CLAUDE)
+    _run(vm, FakeRunner(model=CLAUDE))
+    reply = _reply(req["id"])
+    assert reply["payload"]["status"] == "ok"
+    if legacy == "reply":
+        for field in ("base_sha", "head_sha"):
+            del reply["payload"][field]
+    elif legacy == "minimal":
+        reply["payload"] = {"attempt_id": reply["payload"]["attempt_id"]}
+    monkeypatch.setattr(m, "replies_to", lambda _id: [reply])
+    shown = _review_cli(capsys, "show", str(req["id"]))
+    assert shown["outcome"]["evidence"] == "unchecked"
+    assert shown["outcome"]["verdict"] is shown["outcome"]["recommendation"] is None
+    assert shown["artifact"]["result"]["verdict"] == "accept"
+    assert shown["attempt"]["head_sha"] == repos.head
+    if legacy == "minimal":
+        import argparse
+
+        from agent_notes.cli.review import register_review_parsers
+        from agent_notes.core.work_item import _review_journal
+
+        parser = argparse.ArgumentParser()
+        register_review_parsers(parser.add_subparsers(dest="command"))
+        args = parser.parse_args(["review", "show", str(req["id"])])
+        assert args.func(args) == 0
+        historical_text = capsys.readouterr().out
+        assert (
+            "Historical findings only" in historical_text
+            and "No verified verdict." in historical_text
+        )
+        assert "Verdict: accept" not in historical_text
+        assert "ACCEPT" not in historical_text
+        get_attempt = _review_journal.get_attempt
+        for mismatch in [
+            {"status": "failed"},
+            {"project_id": -1},
+            {"work_item_entity_id": "brief:other"},
+            {"head_sha": repos.base, "artifact_digest": None},
+        ]:
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    _review_journal,
+                    "get_attempt",
+                    lambda *a, override=mismatch: dict(get_attempt(*a), **override),
+                )
+                held = _review_cli(capsys, "show", str(req["id"]))
+                assert held["attempt"] is held["artifact"] is None
+                assert held["outcome"]["evidence"] == "mismatch"
+    original = reply["payload"].copy()
+    for changes in (
+        {"error_code": "incomplete"},
+        {"head_sha": repos.base},
+        {"verdict": "request_changes"},
+        {"recommendation": "would_adversarial_pass"},
+        {"work_item": "different"},
+        {"model": "another-model"},
+        {"reported_model": "another-model"},
+    ):
+        reply["payload"] = dict(original, **changes)
+        refused = _review_cli(capsys, "show", str(req["id"]))
+        assert refused["outcome"]["evidence"] == "mismatch" and refused["artifact"] is None
+    reply["payload"] = original
+    monkeypatch.setattr(m, "replies_to", lambda _id: [reply] * 9)
+    flood = _review_cli(capsys, "show", str(req["id"]))
+    assert flood["outcome"]["execution"] == "conflict" and flood["artifact"] is None
+    monkeypatch.setattr(m, "replies_to", lambda _id: [reply])
+    reply["payload"]["artifact_digest"] = "0" * 64
+    refused = _review_cli(capsys, "show", str(req["id"]))
+    assert refused["outcome"]["evidence"] == "mismatch"
+    assert refused["artifact"] is None and refused["outcome"]["verdict"] is None
+    reply["from_vm"] = "other"
+    assert _review_cli(capsys, "show", str(req["id"]))["artifact"] is None
+
+
+def test_request_item_through_dispatch_and_show(
+    ws, vm, project, repos, act_as, capsys, monkeypatch
+):
+    act_as("agent:codex", GPT)
+    wi = _in_review(ws, project, "RJ-89")
+    repos.push()
+    # A base tip that advanced independently from this feature.
+    _git(repos.requester, "checkout", "-qb", "other-base", repos.base)
+    (repos.requester / "unrelated").write_text("new on main")
+    _git(repos.requester, "add", "unrelated")
+    _git(repos.requester, "commit", "-qm", "unrelated change")
+    tip = _git(repos.requester, "rev-parse", "HEAD")
+    _git(repos.requester, "checkout", "--detach", repos.head)
+    monkeypatch.chdir(repos.requester)
+    monkeypatch.setenv("AGENT_NOTES_VM", "requestbox")
+    monkeypatch.setenv(m.SESSION_ENV, f"requestbox/codex/{uuid.uuid4().hex}")
+    receipt = _review_cli(
+        capsys,
+        "request",
+        "--project",
+        project,
+        "--on",
+        vm,
+        "--work-item",
+        wi["identifier"],
+        "--base",
+        tip,
+        "--head",
+        "HEAD",
+        "--reviewer",
+        "claude",
+        "--model",
+        CLAUDE,
+    )
+    request = m.get_message(receipt["request_id"])
+    assert request["payload"]["work_item_entity_id"] == wi["entity_id"]
+    assert receipt["base"]["sha"] == repos.base != tip
+    _run(vm, FakeRunner(model=CLAUDE))
+    shown = _review_cli(
+        capsys, "show", str(receipt["request_id"]), "--expect-base", receipt["base"]["sha"]
+    )
+    assert shown["outcome"]["evidence"] == "matched", shown["reply"]["body"]
+    assert shown["outcome"]["verdict"] == "accept"
+    assert shown["outcome"]["recommendation"] == "store_only"
+    assert "Review is advisory" in shown["reply"]["body"]
+    assert "work-item review" not in shown["reply"]["body"]
+    assert "No work item was advanced" in shown["reply"]["body"]
+    assert shown["attempt"]["status"] == "result_validated"
+    from agent_notes.core.work_item_model import WorkItemModel
+
+    assert (
+        WorkItemModel.get_work_item(_project_id(ws, project), wi["identifier"])["status"]
+        == "in_review"
+    )
+
+
+def test_dispatch_failure_has_no_verified_verdict(ws, vm, project, repos, capsys):
+    req, _ = _request(ws, vm, project, repos, work_item=7)
+    _run(vm, FakeRunner())
+    shown = _review_cli(capsys, "show", str(req["id"]))
+    assert shown["outcome"]["execution"] == "failed", shown["reply"]["body"]
+    assert shown["outcome"]["error_code"] == rj.REQUEST_INVALID
+    assert shown["outcome"]["verdict"] is shown["artifact"] is None
+
+
+@pytest.mark.parametrize(
+    ("title", "body", "change", "same"),
+    [
+        ("Empty body", "", None, True),
+        ("Newly short", "δ" * 9000, "Short", False),
+        ("Newly long", "Short", "δ" * 9000, False),
+        ("A space at the end ", "Brief", None, True),
+        ("Plan " + "é" * 201, "Brief", None, True),
+        ("The full plan", "δ" * 9000 + " four", None, True),
+        ("Keep the ending", "δ" * 9000 + " four", "δ" * 9000 + " five", False),
+    ],
+)
+def test_requirement_is_compared_in_full(
+    ws, vm, project, repos, act_as, capsys, monkeypatch, title, body, change, same
+):
+    from agent_notes.cli.review import _requirements_match
+    from agent_notes.core.work_item_model import WorkItemModel
+
+    act_as("agent:codex", GPT)
+    item = "RJ-91"
+    _in_review(ws, project, item)
+    pid = _project_id(ws, project)
+    WorkItemModel.update_work_item(pid, item, title=title, body=body)
+    repos.push()
+    monkeypatch.chdir(repos.requester)
+    monkeypatch.setenv("AGENT_NOTES_VM", "requestbox")
+    monkeypatch.setenv(m.SESSION_ENV, f"requestbox/codex/{uuid.uuid4().hex}")
+    receipt = _review_cli(
+        capsys,
+        "request",
+        "--project",
+        project,
+        "--on",
+        vm,
+        "--work-item",
+        item,
+        "--base",
+        repos.base,
+        "--head",
+        "HEAD",
+        "--reviewer",
+        "claude",
+        "--model",
+        CLAUDE,
+    )
+    payload = receipt["request"]["payload"]
+    raw = json.dumps(
+        {"title": f"{item}: {title}", "brief": body},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    shortened = (payload["title"], payload["brief"]) != (f"{item}: {title}", body)
+    if shortened:
+        assert payload["submitted_text_sha256"] == hashlib.sha256(raw.encode()).hexdigest()
+    else:
+        assert "submitted_text_sha256" not in payload
+    assert len(payload["title"]) <= 200 and len(payload["brief"].encode()) <= 16384
+    if change:
+        WorkItemModel.update_work_item(pid, item, body=change)
+    _run(vm, FakeRunner(model=CLAUDE))
+    shown = _review_cli(capsys, "show", str(receipt["request_id"]))
+    assert shown["outcome"]["evidence"] == "matched", shown["reply"]["body"]
+    artifact = shown["artifact"]
+    assert _requirements_match(payload, artifact) is same
+    if "dispatch_preview_sha256" in artifact:
+        assert artifact["dispatch_preview_sha256"] != artifact["dispatch_text_sha256"]
+    if title == "Keep the ending":
+        visible = dict(title=payload["title"], brief=payload["brief"])
+        display = json.dumps(visible, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        assert artifact["dispatch_preview_sha256"] == hashlib.sha256(display.encode()).hexdigest()
+        assert artifact["dispatch_text_sha256"] != payload["submitted_text_sha256"]
+    assert _requirements_match(dict(payload, title="Other"), artifact) is False
+    assert _requirements_match(dict(payload, submitted_text_sha256=None), artifact) is False
+    assert _requirements_match(payload, dict(artifact, dispatch_preview_sha256=None)) is False
+    legacy = {k: v for k, v in payload.items() if k != "submitted_text_sha256"}
+    assert _requirements_match(legacy, artifact) is (same and not shortened)
+    assert WorkItemModel.get_work_item(pid, item)["status"] == "in_review"
+
+
+def test_later_request_expiry_preserves_a_verified_review(ws, vm, project, repos, capsys):
+    repos.push()
+    req, _ = _request(ws, vm, project, repos)
+    _run(vm, FakeRunner())
+
+    def inspect():
+        return _review_cli(capsys, "show", str(req["id"]))
+
+    initial = inspect()
+    assert initial["outcome"]["evidence"] == "matched"
+    with coredb._conn() as conn:
+        conn.execute(
+            "UPDATE agent_messages SET expires_at = now() - interval '1 second' WHERE id = %s",
+            (req["id"],),
+        )
+        conn.commit()
+    later = inspect()
+    assert later["status"] == "replied"
+    for key in ("outcome", "reply", "attempt", "artifact"):
+        assert later[key] == initial[key]

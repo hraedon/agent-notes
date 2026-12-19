@@ -63,6 +63,7 @@ packages = ["src/agent_notes"]
 "skills" = "agent_notes/skills"
 "integrations/opencode" = "agent_notes/integrations/opencode"
 "data/cli-manifest.json" = "agent_notes/cli-manifest.json"
+"docs/review-handoffs.md" = "agent_notes/docs/review-handoffs.md"
 # WI-047: the migration DDL must travel inside the wheel, or an artifact-only
 # host can never migrate the projection database. Resolved at run time through
 # importlib.resources against this exact location — see

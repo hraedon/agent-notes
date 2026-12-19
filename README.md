@@ -2,6 +2,8 @@
 
 Desktop Codex: [install the local plugin and configure the runtime](docs/desktop-codex.md).
 
+See [review results and evidence handoffs](docs/review-handoffs.md) to check whether a reviewer ran and whether a teammate can retrieve a cited file.
+
 > **Active again (2026-10-28): the post-AOS coordination home.** The
 > 2026-10-04 freeze is lifted. AOS, the control plane that took over delegated
 > agent work, was parked on 2026-10-29, so cross-agent coordination comes back here:

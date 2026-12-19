@@ -104,31 +104,36 @@ the following:
    the head.
 2. Refuses if the head isn't on any remote-tracking branch, unless
    `--allow-unpushed` is passed.
-3. Inserts the `request` row addressed to `--on`, `AGENT_NOTES_REVIEW_VM`, or
-   the current VM, in that order.
-4. Prints the request ID.
+3. Chooses the worker from `--on`, `AGENT_NOTES_REVIEW_VM` or the current VM,
+   in that order. On Windows a request for this same machine stops before
+   enqueue. Select an approved Linux or Mac worker. The caller cannot
+   determine whether a remote machine supports the runner.
+4. On successful submission, records the request and prints its ID.
+   With no requesting session, look for the reply in the project inbox.
+   There is no session to wake.
 
-`--wait SECONDS` blocks like `msg await --reply-to`.
+`--wait SECONDS` waits for a reply. A timeout can leave the job running.
+Look up the existing request before sending another.
 
-On the reviewing VM, the job then runs these steps:
+The worker finds the checkout through `project_checkouts`, serializes
+`git fetch --all` per checkout and checks for both commits. It reviews a
+detached worktree. A brief is keyed as `brief:agent-message-<id>`. A
+work-item request binds the attempt to that project's work item. The
+stored review includes the source message ID on current workers.
 
-1. Finds this VM's checkout through `project_checkouts` (WI-2.6).
-2. Runs `git fetch --all`. Fetches are serialized per checkout.
-3. Checks that both SHAs exist.
-4. Calls 023's `evaluate_and_record` with `ClaudePrintRunner` in a detached
-   worktree. The request is a brief-mode `ReviewRequest`, keyed in the attempt
-   journal as `brief:agent-message-<id>` (WI-5.3).
+A successful job stops at `result_validated`. It sends the verdict,
+summary, bounded findings and a read-only lookup. The payload includes the
+attempt ID, artifact digest and recommendation. No job advances a work item.
+A recommendation to store findings is advisory. Only an independently
+authorized, eligible review decision can move the item to another stage.
 
-The job stops at `result_validated`. It makes no lifecycle transition. The
-reply carries:
-
-- in the body: the verdict, the summary, the blocking findings (about 4 KB
-  at most) and `agent-notes review show <id>`;
-- in the payload: `attempt_id`, `artifact_digest` and the verdict.
-
-`review show <id>` prints the request, its status (`queued`, `claimed`,
-`replied` or `expired`), the reply, the attempt row and the full artifact.
-`review list [--mine]` lists recent requests.
+`review list` reads recent requests in the workspace. Add `--mine` for
+this session only. `review show ID` checks the stored evidence and displays
+the available findings. Use `--expect-base` with the original merge base
+and `--expect-head` with the intended head, both as full commit IDs.
+The raw reply and available records are in `--json`. Verify the outcome
+before relying on a verdict. See [the operator guide](review-handoffs.md)
+for older workers, mismatches, conflicting attempts and separate approvals.
 
 The reviewing checkout may have local changes. The job reviews fetched SHAs in
 a detached worktree, so it skips 023's clean-checkout check
@@ -138,7 +143,7 @@ Error codes in `payload.error_code`:
 
 | Code | Meaning |
 |---|---|
-| `REVIEW_PLATFORM_UNSUPPORTED` | The dispatcher is on Windows. 023's runner needs `os.killpg`. Address the request to a Linux VM |
+| `REVIEW_PLATFORM_UNSUPPORTED` | A local Windows request was refused before enqueue, or the worker rejected it. Choose an approved Linux or Mac worker |
 | `REVIEW_NO_CHECKOUT` | No checkout of the project is registered on this VM |
 | `REVIEW_REVISION_MISSING` | The base or head isn't in the checkout after the fetch, usually because it wasn't pushed |
 | `REVIEW_RUNNER_TIMEOUT` | The reviewer exceeded its timeout (600 s by default) |

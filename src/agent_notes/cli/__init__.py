@@ -25,6 +25,7 @@ from agent_notes.cli.common import (
     EXIT_SUCCESS,
 )
 from agent_notes.cli.events import register_events_parsers
+from agent_notes.cli.evidence import register_evidence_parsers
 from agent_notes.cli.export import register_export_parsers
 from agent_notes.cli.harness import register_harness_parser
 from agent_notes.cli.invariants import register_invariants_parsers
@@ -434,6 +435,7 @@ def main() -> int:
     register_msg_parsers(sub)
     register_session_parsers(sub)
     register_who_parser(sub)
+    register_evidence_parsers(sub)
     register_review_parsers(sub)
     register_checkout_parsers(sub)
 

@@ -264,12 +264,13 @@ def _success_reply(request: Mapping[str, Any], spec: Mapping[str, Any], recorded
         lines += ["", f"Blocking findings ({len(result.blocking_findings)}):", *findings]
     if result.non_blocking_risks:
         lines += ["", f"Non-blocking risks: {len(result.non_blocking_risks)} (see the artifact)."]
-    lines += ["", f"Full artifact: agent-notes review show {rid}"]
+    lines += ["", f"Check the stored review with agent-notes review show {rid}"]
     attempt = recorded.attempt
     if spec["work_item"] is not None and verdict == "accept":
         lines.append(
-            f"Apply it: agent-notes work-item review pass {spec['work_item']} "
-            f"--attempt {attempt['attempt_id']} (accept instead, once it is in human review)"
+            "Review is advisory. No work item was advanced by this review. "
+            "Check the request and both revisions before relying on it. "
+            "Changing the item requires a separate decision by an eligible reviewer."
         )
     return JobReply(
         body="\n".join(lines),
@@ -374,6 +375,7 @@ def _run(
         "accepted_reported_models": tuple(_env_list(ACCEPT_MODELS_ENV, env)),
         "timeout_seconds": spec["timeout"],
         "allow_dirty_checkout": True,
+        "source_message_id": request["id"],
     }
     if spec["work_item"] is not None:
         review = _work_item_request(project.id, spec, common)
