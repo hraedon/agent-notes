@@ -66,7 +66,9 @@ missing reviewer or workspace details cannot anchor this filtered search.
 
 For example, after the private check above, this optional PowerShell block
 shows only numbers and starting commits. It passes the limit explicitly.
-Keep the verified original even if this check fails.
+Keep the verified original even if this check fails. Keep an unknown base
+as a lead by number. Confirm the starting commit from a separate receipt
+before trusting a comparison.
 
 ```powershell
 $limit = 20
@@ -81,7 +83,13 @@ if ($original.Count -ne 1 -or $original[0].base -cne $base -or $original[0].head
     $original[0].project -cne $submission.request.payload.project) {
     throw 'Hold. The list did not confirm the original. Check the receipt and workspace.'
 }
-$matchesPage | Select-Object request_id, base
+$matchesPage | ForEach-Object {
+    $start = $_.base
+    if ($start -isnot [string] -or $start.Length -ne $head.Length -or $start -cnotmatch '\A[0-9a-f]+\z') {
+        $start = '[unknown base]'
+    }
+    [pscustomobject]@{ request_id = $_.request_id; base = $start }
+}
 ```
 
 Check each lead separately with `review show`, its own revisions, instructions
