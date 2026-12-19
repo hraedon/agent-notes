@@ -6,12 +6,14 @@ so these tests cover the transport, fallback and drift guards only.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import threading
 import urllib.error
 import urllib.request
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -190,6 +192,48 @@ def test_missing_or_wrong_token_fails_without_fallback(
 def test_health_needs_no_token(token_service, monkeypatch):
     monkeypatch.delenv("AGENT_NOTES_EMBED_TOKEN", raising=False)
     assert embed.request_service(token_service, "/health")["dim"] == embed._EMBED_DIM
+
+
+@pytest.fixture
+def mock_connection(monkeypatch):
+    conn = Mock()
+    monkeypatch.setattr(http.client, "HTTPConnection", Mock(return_value=conn))
+    monkeypatch.setenv("AGENT_NOTES_EMBED_URL", "http://embed.test")
+    return conn
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [(401, ConnectionAbortedError()), (500, http.client.IncompleteRead(b""))],
+)
+def test_interrupted_error_body_preserves_status(mock_connection, fake_model, status, error):
+    response = mock_connection.getresponse.return_value
+    response.status = status
+    response.read.side_effect = error
+
+    with pytest.raises(embed.EmbedServiceError, match=f"HTTP {status}") as raised:
+        embed.embed("x")
+
+    assert raised.value.__cause__ is error
+    assert fake_model == []
+    assert not embed._service_down
+    mock_connection.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("status", [None, 200, 502, 503, 504])
+def test_interrupted_response_without_rejection_falls_back(mock_connection, fake_model, status):
+    if status is None:
+        mock_connection.getresponse.side_effect = ConnectionAbortedError()
+    else:
+        response = mock_connection.getresponse.return_value
+        response.status = status
+        response.read.side_effect = ConnectionAbortedError()
+
+    embed.embed("x")
+
+    assert fake_model == [("x", "document")]
+    assert embed._service_down
+    mock_connection.close.assert_called_once_with()
 
 
 def test_gateway_error_falls_back(fake_model, monkeypatch):

@@ -153,10 +153,19 @@ def request_service(url: str, path: str, body: dict | None = None) -> dict:
                 "POST", base + path, body=json.dumps(body).encode("utf-8"), headers=headers
             )
         resp = conn.getresponse()
-        payload = resp.read()
+        gateway_error = resp.status in (502, 503, 504)
+        try:
+            payload = resp.read()
+        except (OSError, http.client.HTTPException) as exc:
+            if resp.status == 200 or gateway_error:
+                raise
+            # A lost error body must not turn a known rejection into local fallback.
+            raise EmbedServiceError(
+                f"embedding service error (HTTP {resp.status}): could not read response body"
+            ) from exc
     finally:
         conn.close()
-    if resp.status in (502, 503, 504):
+    if gateway_error:
         # An ingress in front of the service answers for it while no pod is ready.
         raise ConnectionError(f"embedding service unavailable (HTTP {resp.status})")
     try:
