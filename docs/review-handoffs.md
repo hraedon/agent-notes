@@ -45,6 +45,27 @@ $shown
 
 Read the private result. Check the project, request, both commits, worker, model and subject again. Exit zero only means the lookup worked. A green review still needs a separate decision by someone allowed to approve it. Before approving, explain which work would advance, why review is required and what would happen if it waits. Neither a lookup nor a reviewer’s message merges code.
 
+## Did someone else review this commit?
+
+Keep every known request number. After verifying the original above, use
+`& $reader review list --related-to $number` if the verified reader lists that
+option in `review list --help`. Keep the output private. It searches across
+sessions in this workspace for the same project and full reviewed commit,
+then shows the newest 20 matches by default. The original counts toward
+the limit. A different base changes the comparison. Even identical commits
+can have different instructions.
+
+**Hold if the lookup fails, the page is full or the original is missing.**
+With `--json`, check the exit code, the length of `requests` against the limit
+and the original `request_id` against the receipt. Increase `--limit` for a
+full page or ask for saved numbers. Older readers can use a wider workspace
+list without `--mine`. A search can miss removed requests or work on another
+commit or in another workspace.
+
+Check each lead separately with `review show`, its own revisions, instructions
+and findings. Resolve conflicting evidence before proceeding. A list cannot
+establish agreement. A recommendation is advice only.
+
 ## Read the result
 
 | Observation | Meaning and next step |

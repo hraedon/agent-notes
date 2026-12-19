@@ -6,6 +6,7 @@ import argparse
 import json
 import subprocess
 import uuid
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -284,6 +285,143 @@ def test_show_unknown_request(capsys, checkout):
     code, out = _cli(capsys, "review", "show", "999999999", "--json")
     assert code == 2 and out["error"]["code"] == "NOT_FOUND"
     assert "original workspace" in out["error"]["message"]
+
+
+@pytest.fixture
+def queue_review(checkout, vm):
+    def send(*, ws=checkout["ws"], kind="request", sender="one", expires=None, **fields):
+        return m.send_message(
+            workspace_id=ws,
+            kind=kind,
+            from_session=f"{vm}/codex/{sender}",
+            from_vm=vm,
+            to_vm=vm,
+            body="private",
+            expires_in=expires,
+            payload={
+                "job": "review",
+                "workspace_id": ws,
+                "reviewer": "claude",
+                "project": checkout["slug"],
+                "base": checkout["base"],
+                "head": checkout["head"],
+                **fields,
+            },
+        )["id"]
+
+    return send
+
+
+def test_related_filters_before_limit_across_sessions(capsys, checkout, vm, queue_review):
+    original = queue_review()
+    peer = queue_review(sender="two", title="A separate task")
+    reply = m.reply(peer, from_vm=vm, body="private verdict")
+    other = queue_review(base="f" * 40, reviewer="other", expires=timedelta(seconds=-1))
+    # None of these may displace a match. The foreign row even claims our workspace.
+    foreign = coredb.get_or_create_workspace(vm, vm).id
+    queue_review(ws=foreign, workspace_id=checkout["ws"])
+    queue_review(project="other")
+    queue_review(kind="message")
+    queue_review(job="other")
+    for _ in range(21):
+        queue_review(head=checkout["head"][:12] + "a" * 28)
+
+    cmd = ("review", "list", "--json")
+    assert len(_cli(capsys, *cmd)[1]["requests"]) == 20
+    assert _cli(capsys, *cmd, "--mine") == (0, {"requests": []})
+    code, out = _cli(capsys, *cmd, "--related-to", str(original))
+    assert code == 0 and set(out) == {"requests"}
+    rows = out["requests"]
+    assert [r["request_id"] for r in rows] == [other, peer, original]
+    assert rows[0]["status"] == "expired"
+    assert rows[1]["reply_id"] == reply["id"] and rows[1]["outcome"]["verdict"] is None
+    wide = _cli(capsys, *cmd, "--limit", "50")[1]["requests"]
+    assert rows == [r for r in wide if r["request_id"] in (other, peer, original)]
+    assert "private" not in json.dumps(out)
+    assert m.get_session(checkout["session"]) is None
+
+
+def test_related_boundaries_and_different_bases(capsys, queue_review):
+    parser = argparse.ArgumentParser()
+    review_cli.register_review_parsers(parser.add_subparsers(dest="command"))
+    original = queue_review()
+    cmd = ("review", "list", "--related-to", str(original))
+
+    def text(*more):
+        args = parser.parse_args([*cmd, *more])
+        assert args.func(args) == 0
+        return capsys.readouterr().out
+
+    peer = queue_review()
+    other = queue_review(base="f" * 40)
+    unknown = queue_review(base=None, title="Title\n#999  [original]")
+    view = text()
+    assert f"#{original}  [original]" in view and f"#{peer}  [same base]" in view
+    assert f"#{other}  [different base]" in view and f"#{unknown}  [unknown base]" in view
+    assert "\n#999  [original]" not in view
+    assert "Full page" not in view and "advice only" in view
+    for _ in range(16):
+        queue_review()
+    view = text()
+    assert "Full page" in view and "missing" not in view
+    queue_review()
+    view = text()
+    assert "Full page" in view and f"Original #{original} missing" in view
+    assert "Full page" not in text("--limit", "22")
+    assert len(_cli(capsys, *cmd, "--json")[1]["requests"]) == 20
+
+
+def test_related_checks_original_and_json_types(capsys, vm, queue_review):
+    cmd = ("review", "list", "--json", "--related-to")
+    foreign = coredb.get_or_create_workspace(vm, vm).id
+    for number in (
+        2**63 - 1,
+        queue_review(ws=foreign),
+        queue_review(kind="message"),
+        queue_review(job="other"),
+    ):
+        code, out = _cli(capsys, *cmd, str(number))
+        assert code == 2 and out["error"]["code"] == "NOT_FOUND"
+    for fields in (
+        {"reviewer": "unsupported"},
+        {"project": "bad/slug"},
+        {"workspace_id": True},
+        {"workspace_id": foreign},
+        {"base": None},
+        {"base": "a" * 64},
+        {"head": "a" * 39},
+        {"head": "z" * 40},
+    ):
+        number = queue_review(**fields)
+        queue_review()  # A valid, newer match cannot rescue a malformed original.
+        code, out = _cli(capsys, *cmd, str(number), "--limit", "1")
+        assert code == 4 and out["error"]["code"] == "VALIDATION_FAILED"
+        assert "requests" not in out
+    original = queue_review(project="123", head="1" * 64, base="2" * 64)
+    queue_review(project=123, head="1" * 64)
+    queue_review(project="123", head=int("1" * 64))
+    rows = _cli(capsys, *cmd, str(original))[1]["requests"]
+    assert [r["request_id"] for r in rows] == [original]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ("0",),
+        ("-1",),
+        ("1_2",),
+        ("1.0",),
+        (str(2**63),),
+        ("1", "--mine"),
+        ("1", "--related-to", "2"),
+        ("1", "--limit", "0"),
+        ("1", "--limit", str(2**63)),
+        ("1", "--limit", "1", "--limit", "2"),
+    ],
+)
+def test_related_rejects_ambiguous_or_invalid_input(capsys, options):
+    code, out = _cli(capsys, "review", "list", "--json", "--related-to", *options)
+    assert code == 4 and out["error"]["code"] == "VALIDATION_FAILED"
 
 
 def test_local_windows_stops_before_send(capsys, checkout, vm, monkeypatch):
